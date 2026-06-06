@@ -39,15 +39,29 @@ loop your flops don't; your top thumbnails use >40% face close-ups."
    comparison beats single-video analysis for credibility.
 
 ## Approaches Considered
-- A: Single-page vibe-coded app (no DB/auth) — CHOSEN
-- B: App + lightweight backend store (Butterbase) — too much time on non-differentiator
+- A: Single-page vibe-coded app, no backend — considered; rejected: no place to keep
+  server-side API keys, no reliable cache safety net, no analysis persistence.
+- B: App + managed backend (InsForge: Postgres + RLS + edge functions + secrets) —
+  **CHOSEN.** The backend is a non-differentiator we get almost for free, and it buys
+  the three things the live demo actually needs: server-held API keys (OpenRouter +
+  YouTube never touch the browser), a seeded cache/pre-baked safety net, and run
+  persistence. (Originally scoped against "Butterbase"; realized on InsForge.)
 - C: Faked-data polished prototype — contradicts live-demo credibility goal
 
 ## Recommended / Chosen Approach
-**Approach A.** One React/Next.js page. Paste channel URL → backend hits YouTube
-Data API v3 → batch sent to Claude → render insight cards + next-week table.
-No DB, no auth. Live API with 2-3 pre-cached famous channels as a fallback if
-wifi/quota dies mid-demo. Every spare minute goes to insight quality + polish.
+**Approach B (InsForge).** A Next.js page (deployed on InsForge → Vercel at
+`https://2t69a2ar.insforge.site`) calls two **public InsForge edge functions**:
+- `analyze` — for the 2 curated example handles it serves the seeded fixture
+  (deterministic demo + pre-baked safety net); for any **other** channel it fetches
+  **live from the YouTube Data API v3** (last ~20 videos, ~4s deadline; quota / error /
+  too-few-videos → friendly A2 examples). It then runs the Claude comparative autopsy
+  server-side (A3 guardrail + A5 retry → pre-baked fallback) and persists each run.
+- `generate` — turns the autopsy into the next-week plan.
+
+Postgres holds `cached_channels` (2 seeded famous channels, each shipping a pre-baked
+autopsy + plan as the zero-dependency safety net) and `analyses` (run history). RLS is
+permissive for the public demo (no user data). All model/API keys live as server-side
+InsForge **secrets**, so nothing sensitive is ever sent to the browser.
 
 ## Basic Flow (happy path — doubles as the DEMO SCRIPT)
 Actor: the Creator (the demoer at the podium).
@@ -80,15 +94,22 @@ Actor: the Creator (the demoer at the podium).
   the System retries once; for cached channels a pre-baked autopsy is the final
   safety net so the full demo can run with zero live dependencies.
 
-## API Contract (lock before coding — one endpoint each)
-- POST /api/analyze
+## API Contract (InsForge edge functions — public, no auth)
+- POST `https://2t69a2ar.functions.insforge.app/analyze`
   req:  { channelUrl: string }
-  res:  { channel: {...}, videos: [...],
-          autopsy: { patterns: [ { claim, metric, evidenceVideoIds } ] } }
-- POST /api/generate
+  res:  { channel: { handle, title, url, subscriberCount, analyzed },
+          videos: [ { id, title, views, likes, comments, durationSec, publishedAt } ],
+          autopsy: { patterns: [ { id, tag, claim, metric, unit, dir, detail,
+                                   evidenceVideoIds } ] },
+          source: "live" | "cached" }   // "live" = autopsy freshly run by Claude;
+                                         // "cached" = A5 pre-baked-autopsy fallback
+- POST `https://2t69a2ar.functions.insforge.app/generate`
   req:  { autopsy }
   res:  { nextWeek: [ { day, hook, scriptOutline, thumbnailConcept,
                         postTime, basedOnPattern } ] }
+
+Server-side secrets (InsForge): `OPENROUTER_API_KEY` (Claude via OpenRouter),
+`YOUTUBE_API_KEY` (live channel/video fetch).
 
 ## Rules / Invariants
 - A live-fetch slower than ~4s ALWAYS falls back to cache — the demo must never
@@ -107,16 +128,26 @@ Actor: the Creator (the demoer at the podium).
 - Do we pull transcripts (richer insight, slower) or stick to metadata+thumbnails
   for speed? Decide based on first test of insight quality.
 
-## Next Steps (build order)
-1. (~1.5h) YouTube Data API: channel URL → fetch last ~20 videos (stats, titles,
-   thumbnails, publish times, comments). Get a real key + handle quota.
-2. (~1h) Pre-cache 2-3 channels to JSON as the fallback path.
-3. (~2h) THE CORE: Claude prompt for comparative autopsy. Iterate hard until the
-   insight is shockingly specific on real data. This is where the demo is won.
-4. (~1h) Feed autopsy → second Claude call → "next week" (hooks, scripts,
-   thumbnail concepts, posting times) tuned to the channel.
-5. (~1.5h) Single-page UI: paste box → insight cards → next-week table. Polish the
-   narrative flow for the live demo.
+## Build Status (against the original build order)
+1. [DONE] THE CORE — Claude comparative autopsy (`functions/analyze.ts`, Opus via
+   OpenRouter) with the A3 guardrail and A5 retry → pre-baked fallback.
+2. [DONE] Next-week generation (`functions/generate.ts`, Sonnet) — 7 rows, each
+   citing its source pattern.
+3. [DONE] Cache/safety-net — `cached_channels` seeded with 2 famous channels (8
+   videos each) + pre-baked autopsy/plan; `analyses` persists every run.
+4. [DONE] UI — Next.js page, deployed on InsForge → Vercel. Redesigned visual-first:
+   performance ladder, evidence-bar pattern cards, visual week of day-cards.
+5. [DONE] Live YouTube Data API v3 — `analyze` resolves any real channel/handle and
+   fetches the last ~20 videos (stats + duration) under a ~4s deadline; quota/error/
+   too-few → A2 examples. The 2 seeded handles stay cache-first for a deterministic
+   demo. Server-side `YOUTUBE_API_KEY` (InsForge secret). Transcripts aren't exposed
+   by the Data API, so live videos use metadata only (A4 degrade).
+
+## Future (Approach B unlocks beyond the hackathon scope)
+- Auth (InsForge) so a creator saves their own autopsy history (today RLS is public).
+- Richer signal: pull transcripts/thumbnails for the autopsy (A4 degrade already
+  handles the missing-transcript case).
+- TikTok/IG channels; brand-deal recommender (human-in-the-loop).
 
 ## The Pitch Frame (for investors)
 - Cut math: MCNs take 20-40%, serve top 0.1%. We do it for ~$20/mo for 50M creators.

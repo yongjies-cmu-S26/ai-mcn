@@ -13,6 +13,7 @@ const json = (body: unknown, status = 200) =>
 
 const OPENROUTER_KEY = Deno.env.get('OPENROUTER_API_KEY');
 const AUTOPSY_MODEL = 'anthropic/claude-opus-4.8';
+const YT_KEY = Deno.env.get('YOUTUBE_API_KEY');
 
 // some models wrap JSON in ```json ... ``` fences despite response_format
 function stripFence(s: string): string {
@@ -99,6 +100,88 @@ async function callAutopsy(summaries: any[], channelTitle: string, strict: boole
   }));
 }
 
+// --- YouTubeGateway (live) ----------------------------------------------------
+// resolveChannel + fetchRecentVideos, all under a single ~4s deadline (A1).
+function parseChannelInput(url: string): { type: 'id' | 'handle' | 'username'; value: string } | null {
+  const s = url.trim();
+  let m = s.match(/channel\/(UC[\w-]{20,})/i);
+  if (m) return { type: 'id', value: m[1] };
+  m = s.match(/(?:youtube\.com\/)?@([A-Za-z0-9._-]+)/);
+  if (m) return { type: 'handle', value: m[1] };
+  m = s.match(/youtube\.com\/(?:c\/|user\/)([A-Za-z0-9._-]+)/i);
+  if (m) return { type: 'username', value: m[1] };
+  m = s.match(/^@?([A-Za-z0-9._-]+)$/);
+  if (m) return { type: 'handle', value: m[1] };
+  return null;
+}
+
+async function ytGet(path: string, params: Record<string, string | number>, signal: AbortSignal) {
+  const u = new URL('https://www.googleapis.com/youtube/v3/' + path);
+  for (const [k, v] of Object.entries(params)) u.searchParams.set(k, String(v));
+  u.searchParams.set('key', YT_KEY as string);
+  const r = await fetch(u.toString(), { signal });
+  if (!r.ok) throw new Error(`yt_${r.status}: ${(await r.text()).slice(0, 160)}`); // 403 = quota/forbidden
+  return r.json();
+}
+
+function isoToSec(iso: string): number {
+  const m = /PT(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?/.exec(iso || '');
+  if (!m) return 0;
+  return (+(m[1] || 0)) * 3600 + (+(m[2] || 0)) * 60 + (+(m[3] || 0));
+}
+
+// Returns { channel, videos } from the live API, or null on miss/quota/timeout (A1 -> cache).
+async function tryLiveFetch(channelUrl: string): Promise<{ channel: any; videos: any[] } | null> {
+  if (!YT_KEY) return null;
+  const parsed = parseChannelInput(channelUrl);
+  if (!parsed) return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 4000);
+  try {
+    const chParams: Record<string, string> = { part: 'snippet,contentDetails,statistics' };
+    if (parsed.type === 'id') chParams.id = parsed.value;
+    else if (parsed.type === 'handle') chParams.forHandle = '@' + parsed.value;
+    else chParams.forUsername = parsed.value;
+    let chResp = await ytGet('channels', chParams, ctrl.signal);
+    let item = chResp.items?.[0];
+    if (!item && parsed.type !== 'id') {
+      // username miss -> try as a handle before giving up
+      chResp = await ytGet('channels', { part: 'snippet,contentDetails,statistics', forHandle: '@' + parsed.value }, ctrl.signal);
+      item = chResp.items?.[0];
+    }
+    const uploads = item?.contentDetails?.relatedPlaylists?.uploads;
+    if (!uploads) return null;
+    const pl = await ytGet('playlistItems', { part: 'contentDetails', maxResults: 20, playlistId: uploads }, ctrl.signal);
+    const ids: string[] = (pl.items ?? []).map((i: any) => i.contentDetails?.videoId).filter(Boolean);
+    if (ids.length < 4) return null;
+    const vresp = await ytGet('videos', { part: 'snippet,statistics,contentDetails', id: ids.join(',') }, ctrl.signal);
+    const videos = (vresp.items ?? []).map((v: any) => ({
+      id: v.id,
+      title: v.snippet?.title ?? '(untitled)',
+      views: Number(v.statistics?.viewCount ?? 0),
+      likes: Number(v.statistics?.likeCount ?? 0),
+      comments: Number(v.statistics?.commentCount ?? 0),
+      durationSec: isoToSec(v.contentDetails?.duration),
+      publishedAt: v.snippet?.publishedAt ?? '',
+      // YouTube Data API exposes no transcript -> toAnalysisSummary() degrades (A4)
+    }));
+    if (videos.length < 4) return null;
+    return {
+      channel: {
+        handle: item.snippet?.customUrl ?? ('@' + String(item.snippet?.title ?? '').replace(/\s+/g, '')),
+        title: item.snippet?.title ?? '',
+        url: channelUrl,
+        subscriberCount: Number(item.statistics?.subscriberCount ?? 0),
+      },
+      videos,
+    };
+  } catch (_e) {
+    return null; // A1: timeout / quota / any error -> caller falls back to cache
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export default async function (req: Request): Promise<Response> {
   if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: cors });
   if (req.method !== 'POST') return json({ error: 'POST only' }, 405);
@@ -116,7 +199,7 @@ export default async function (req: Request): Promise<Response> {
     anonKey: Deno.env.get('ANON_KEY'),
   });
 
-  // --- resolve channel: cache-first (live YouTube fetch added later, A1 fallback to this) ---
+  // --- resolve channel: LIVE YouTube first, cached channel as the A1 fallback ---
   const needle = channelUrl.toLowerCase();
   const { data: cached } = await client.database.from('cached_channels').select('*');
   const match =
@@ -124,25 +207,40 @@ export default async function (req: Request): Promise<Response> {
       [c.slug, c.handle, c.url, c.title].some((f: string) => f && needle.includes(f.toLowerCase().replace('@', ''))),
     ) ?? null;
 
-  if (!match) {
-    // A2: invalid/unknown channel -> friendly error + example buttons
-    const examples = (cached ?? [])
-      .filter((c: any) => c.is_example)
-      .map((c: any) => ({ handle: c.handle, url: c.url, title: c.title, subscriberCount: c.subscriber_count }));
-    return json(
-      { error: 'channel_not_found', message: "Couldn't analyze that channel. Try one of these example channels:", examples },
-      404,
-    );
+  // Known example channels are curated demo fixtures (each with a pre-baked autopsy as the
+  // safety net), so we serve them from cache; any OTHER channel is fetched LIVE from YouTube
+  // (~4s deadline; quota/error/too-few -> A2). Deterministic demo + real pastes go live.
+  let channel: any;
+  let videos: any[];
+  let dataOrigin: 'youtube' | 'cache';
+  if (match) {
+    channel = {
+      handle: match.handle,
+      title: match.title,
+      url: match.url,
+      subscriberCount: match.subscriber_count,
+      analyzed: (match.videos ?? []).length,
+    };
+    videos = match.videos ?? [];
+    dataOrigin = 'cache';
+  } else {
+    // A1: live fetch (≤4s); quota/error/too-few videos -> null -> A2 below.
+    const live = await tryLiveFetch(channelUrl);
+    if (live && live.videos.length >= 4) {
+      channel = { ...live.channel, analyzed: live.videos.length };
+      videos = live.videos;
+      dataOrigin = 'youtube';
+    } else {
+      // A2: invalid/unknown channel (and nothing cached) -> friendly error + example buttons
+      const examples = (cached ?? [])
+        .filter((c: any) => c.is_example)
+        .map((c: any) => ({ handle: c.handle, url: c.url, title: c.title, subscriberCount: c.subscriber_count }));
+      return json(
+        { error: 'channel_not_found', message: "Couldn't analyze that channel. Try one of these example channels:", examples },
+        404,
+      );
+    }
   }
-
-  const channel = {
-    handle: match.handle,
-    title: match.title,
-    url: match.url,
-    subscriberCount: match.subscriber_count,
-    analyzed: (match.videos ?? []).length,
-  };
-  const videos = match.videos ?? [];
   const summaries = videos.map(toAnalysisSummary); // A4 degrade happens here
 
   // --- comparative autopsy via Claude, with A3 guardrail + A5 retry-once ---
@@ -166,8 +264,13 @@ export default async function (req: Request): Promise<Response> {
       patterns = (await callAutopsy(summaries, channel.title, true)).filter(isQuantifiedAndComparative);
       if (patterns.length === 0) throw new Error('retry empty');
     } catch (_e2) {
-      patterns = match.prebaked_autopsy?.patterns ?? [];
-      source = 'cached';
+      // A5 final safety net: cached channels ship a pre-baked autopsy; a live channel has none.
+      if (dataOrigin === 'cache' && match?.prebaked_autopsy?.patterns?.length) {
+        patterns = match.prebaked_autopsy.patterns;
+        source = 'cached';
+      } else {
+        return json({ error: 'analysis_unavailable', message: 'Analysis temporarily unavailable — please try again.' }, 503);
+      }
     }
   }
 
