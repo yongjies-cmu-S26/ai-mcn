@@ -1,6 +1,6 @@
 'use client';
 
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   analyze,
   generate,
@@ -8,6 +8,7 @@ import {
   type AnalyzeResult,
   type Pattern,
   type PlanRow,
+  type Video,
   type ExampleChannel,
 } from '@/lib/api';
 
@@ -16,47 +17,174 @@ const EXAMPLE_FALLBACK: ExampleChannel[] = [
   { handle: '@BuildWithCode', url: 'https://youtube.com/@BuildWithCode', title: 'Build With Code', subscriberCount: '542K' },
 ];
 
-function Chip({ children, accent }: { children: React.ReactNode; accent?: boolean }) {
+function fmtViews(n: number): string {
+  if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 2).replace(/\.?0+$/, '') + 'M';
+  if (n >= 1_000) return Math.round(n / 1_000) + 'K';
+  return String(n);
+}
+
+/* ------------------------------------------------------------------ */
+/* Performance ladder — the real view data, winners vs flops          */
+/* ------------------------------------------------------------------ */
+function PerformanceLadder({ videos, isWin }: { videos: Video[]; isWin: (id: string) => boolean }) {
+  const ranked = [...videos].sort((a, b) => b.views - a.views);
+  const max = Math.max(1, ...ranked.map((v) => v.views));
   return (
-    <span
-      className={
-        'inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide px-2 py-1 border ' +
-        (accent ? 'border-lime/30 text-lime bg-lime/5' : 'border-line text-muted')
-      }
-    >
-      {children}
-    </span>
+    <div className="border border-line bg-panel/60 backdrop-blur-sm">
+      <div className="flex items-center justify-between px-5 py-3 border-b border-line">
+        <span className="font-mono text-[11px] tracking-[0.25em] text-faint">VIEWS · LAST {videos.length} VIDEOS</span>
+        <div className="flex items-center gap-4 font-mono text-[10px] tracking-[0.15em]">
+          <span className="flex items-center gap-1.5 text-lime"><i className="w-2.5 h-2.5 bg-lime" /> WINNERS</span>
+          <span className="flex items-center gap-1.5 text-coral"><i className="w-2.5 h-2.5 bg-coral" /> FLOPS</span>
+        </div>
+      </div>
+      <div className="p-5 space-y-2.5">
+        {ranked.map((v, i) => {
+          const win = isWin(v.id);
+          const pct = Math.max(2, (v.views / max) * 100);
+          return (
+            <div key={v.id} className="group grid grid-cols-[1fr] sm:grid-cols-[minmax(0,260px)_1fr_auto] items-center gap-x-4 gap-y-1">
+              <div className="flex items-center gap-2 min-w-0">
+                <span className="font-mono text-[11px] text-faint w-5 shrink-0">{String(i + 1).padStart(2, '0')}</span>
+                <span className="truncate text-[13px] text-muted group-hover:text-text transition" title={v.title}>
+                  {v.title}
+                </span>
+              </div>
+              <div className="h-6 bg-line/30 relative overflow-hidden">
+                <div
+                  className="h-full bar-grow"
+                  style={{
+                    width: `${pct}%`,
+                    animationDelay: `${i * 70}ms`,
+                    background: win
+                      ? 'linear-gradient(90deg, rgba(200,250,75,0.55), #c8fa4b)'
+                      : 'linear-gradient(90deg, rgba(255,107,74,0.35), #ff6b4a)',
+                  }}
+                />
+              </div>
+              <span className={'font-mono text-[12px] tabular-nums text-right ' + (win ? 'text-lime' : 'text-coral')}>
+                {fmtViews(v.views)}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
-function PatternCard({ p }: { p: Pattern }) {
+/* ------------------------------------------------------------------ */
+/* Pattern card — metric-forward, evidence shown as real view bars     */
+/* ------------------------------------------------------------------ */
+function PatternCard({
+  p,
+  idx,
+  videoById,
+  isWin,
+  channelMax,
+}: {
+  p: Pattern;
+  idx: number;
+  videoById: Map<string, Video>;
+  isWin: (id: string) => boolean;
+  channelMax: number;
+}) {
   return (
-    <div className="card-hover border border-line bg-panel p-5 flex flex-col h-full">
+    <div
+      className="card-hover reveal border border-line bg-panel p-5 flex flex-col h-full"
+      style={{ animationDelay: `${idx * 90}ms` }}
+    >
       <div className="flex items-center justify-between">
         <span className="font-mono text-[11px] tracking-[0.2em] text-faint">PATTERN {p.id}</span>
-        <span className="font-mono text-[11px] tracking-[0.2em] text-muted border border-line px-2 py-0.5">{p.tag}</span>
+        <span className="font-mono text-[10px] tracking-[0.2em] text-ink bg-lime px-2 py-0.5">{p.tag}</span>
       </div>
-      <p className="mt-4 text-[17px] leading-snug font-medium text-text">{p.claim}</p>
-      <div className="mt-5 flex items-baseline gap-2">
-        <span className="font-mono text-3xl font-semibold text-lime">
-          {p.dir === 'up' ? '▲' : '▼'} {p.metric}
+
+      <div className="mt-4 flex items-end gap-2">
+        <span className="font-display text-5xl leading-none text-lime">{p.metric}</span>
+        <span className={'font-mono text-base mb-1 ' + (p.dir === 'up' ? 'text-lime' : 'text-coral')}>
+          {p.dir === 'up' ? '▲' : '▼'}
         </span>
-        <span className="font-mono text-[11px] tracking-wide text-muted">{p.unit}</span>
+        <span className="font-mono text-[11px] text-muted mb-1.5">{p.unit}</span>
       </div>
-      {p.detail ? <p className="mt-4 text-[13px] leading-relaxed text-muted border-l border-line pl-3">{p.detail}</p> : null}
+
+      <p className="mt-3 text-[15px] leading-snug text-text clamp-3">{p.claim}</p>
+
+      {p.detail ? <p className="mt-3 text-[12px] leading-relaxed text-faint clamp-4">{p.detail}</p> : null}
+
       <div className="mt-auto pt-5">
         <div className="font-mono text-[10px] tracking-[0.2em] text-faint mb-2">EVIDENCE</div>
-        <div className="flex flex-wrap gap-1.5">
-          {p.evidenceVideoIds.map((e) => (
-            <span key={e} className="font-mono text-[11px] text-text border border-line px-2 py-0.5">
-              {e}
-            </span>
-          ))}
+        <div className="space-y-1.5">
+          {p.evidenceVideoIds.map((id) => {
+            const v = videoById.get(id);
+            const win = isWin(id);
+            const pct = v ? Math.max(3, (v.views / channelMax) * 100) : 0;
+            return (
+              <div key={id} className="flex items-center gap-2">
+                <span className="font-mono text-[10px] text-faint w-12 shrink-0">{id}</span>
+                <div className="flex-1 h-2 bg-line/30 overflow-hidden">
+                  <div
+                    className="h-full bar-grow"
+                    style={{ width: `${pct}%`, background: win ? '#c8fa4b' : '#ff6b4a' }}
+                  />
+                </div>
+                <span className={'font-mono text-[10px] tabular-nums w-10 text-right ' + (win ? 'text-lime' : 'text-coral')}>
+                  {v ? fmtViews(v.views) : '—'}
+                </span>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>
   );
 }
+
+/* ------------------------------------------------------------------ */
+/* Week plan — visual day cards with mocked thumbnail tiles            */
+/* ------------------------------------------------------------------ */
+const THUMB_GRADIENTS = [
+  'linear-gradient(135deg, #1b2a1a, #0c0e11)',
+  'linear-gradient(135deg, #2a1c14, #0c0e11)',
+  'linear-gradient(135deg, #14202a, #0c0e11)',
+  'linear-gradient(135deg, #241a2a, #0c0e11)',
+  'linear-gradient(135deg, #2a2414, #0c0e11)',
+  'linear-gradient(135deg, #14292a, #0c0e11)',
+  'linear-gradient(135deg, #2a1420, #0c0e11)',
+];
+
+function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
+  return (
+    <div
+      className="card-hover reveal border border-line bg-panel flex flex-col"
+      style={{ animationDelay: `${idx * 80}ms` }}
+    >
+      <div className="flex items-center justify-between px-3 pt-3">
+        <span className="font-mono text-[11px] tracking-[0.2em] text-lime">{r.day}</span>
+        <span className="font-mono text-[10px] text-muted border border-line px-1.5 py-0.5">{r.postTime}</span>
+      </div>
+
+      {/* mocked thumbnail tile */}
+      <div className="mx-3 mt-3 aspect-video relative overflow-hidden border border-line" style={{ background: THUMB_GRADIENTS[idx % THUMB_GRADIENTS.length] }}>
+        <div className="absolute inset-0 p-3 flex items-end">
+          <p className="font-display text-[15px] leading-tight text-text clamp-3">{r.thumbnailConcept}</p>
+        </div>
+        <span className="absolute top-2 left-2 font-mono text-[9px] tracking-[0.2em] text-faint">THUMBNAIL</span>
+      </div>
+
+      <div className="px-3 pt-3 pb-4 flex flex-col flex-1">
+        <p className="font-display text-[18px] leading-[1.15] text-text clamp-3">{r.hook}</p>
+        <p className="mt-2 text-[12px] leading-relaxed text-faint clamp-4">{r.scriptOutline}</p>
+        <div className="mt-auto pt-3">
+          <span className="font-mono text-[10px] text-lime border border-lime/30 bg-lime/5 px-2 py-0.5">
+            from P{r.basedOnPattern}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
 
 export default function Page() {
   const [url, setUrl] = useState('youtube.com/@PeakPerformer');
@@ -99,19 +227,48 @@ export default function Page() {
   }
 
   const patterns = result?.autopsy.patterns ?? [];
+  const videos = result?.videos ?? [];
+
+  // Shared winner/flop split: a video "wins" if its views are at/above the channel median.
+  const { videoById, isWin, channelMax } = useMemo(() => {
+    const map = new Map<string, Video>();
+    videos.forEach((v) => map.set(v.id, v));
+    const sorted = videos.map((v) => v.views).sort((a, b) => a - b);
+    const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
+    const max = Math.max(1, ...videos.map((v) => v.views));
+    return {
+      videoById: map,
+      channelMax: max,
+      isWin: (id: string) => {
+        const v = map.get(id);
+        return !!v && v.views >= median;
+      },
+    };
+  }, [videos]);
 
   return (
     <div className="min-h-screen">
       {/* top bar */}
-      <header className="sticky top-0 z-10 border-b border-line bg-ink/85 backdrop-blur">
-        <div className="max-w-[1140px] mx-auto px-6 h-14 flex items-center justify-between">
+      <header className="sticky top-0 z-20 border-b border-line bg-ink/80 backdrop-blur-md">
+        <div className="max-w-[1200px] mx-auto px-6 h-14 flex items-center justify-between">
           <div className="flex items-center gap-3">
             <span className="inline-block w-3.5 h-3.5 bg-lime" />
             <span className="font-mono text-sm tracking-[0.25em] text-text">AI·MCN</span>
-            <span className="hidden sm:inline font-mono text-[11px] tracking-[0.2em] text-faint">creators / intel</span>
+            <span className="hidden sm:inline font-mono text-[11px] tracking-[0.2em] text-faint">/ creator intel</span>
           </div>
           <div className="flex items-center gap-3">
-            {result ? <Chip accent={result.source === 'live'}>{result.source === 'live' ? 'LIVE' : 'CACHED'}</Chip> : <Chip>READY</Chip>}
+            {result ? (
+              <span
+                className={
+                  'font-mono text-[11px] tracking-[0.15em] px-2 py-1 border ' +
+                  (result.source === 'live' ? 'border-lime/40 text-lime bg-lime/5' : 'border-amber/40 text-amber bg-amber/5')
+                }
+              >
+                {result.source === 'live' ? 'LIVE' : 'CACHED'}
+              </span>
+            ) : (
+              <span className="font-mono text-[11px] tracking-[0.15em] px-2 py-1 border border-line text-muted">READY</span>
+            )}
             <span className="font-mono text-[11px] tracking-wide text-muted flex items-center gap-1.5">
               <span className="inline-block w-1.5 h-1.5 rounded-full bg-lime pulse-dot" /> ONLINE
             </span>
@@ -119,26 +276,23 @@ export default function Page() {
         </div>
       </header>
 
-      <main className="max-w-[1140px] mx-auto px-6 pb-24">
+      <main className="max-w-[1200px] mx-auto px-6 pb-28">
         {/* hero / command line */}
-        <section className="pt-14 pb-10">
-          <p className="font-mono text-[11px] tracking-[0.25em] text-lime">COMPARATIVE CHANNEL AUTOPSY</p>
-          <h1 className="mt-4 text-4xl sm:text-5xl font-semibold leading-[1.05] tracking-tight max-w-3xl">
-            Paste a channel. See <span className="text-lime">why the wins won</span>—then ship next week.
+        <section className="pt-16 pb-10">
+          <p className="font-mono text-[11px] tracking-[0.3em] text-lime">COMPARATIVE CHANNEL AUTOPSY</p>
+          <h1 className="mt-4 font-display text-[2.9rem] sm:text-[4.4rem] leading-[0.98] tracking-tight max-w-4xl">
+            See <span className="italic text-lime">why the wins won</span>.
+            <br className="hidden sm:block" /> Then ship next week.
           </h1>
-          <p className="mt-4 text-muted max-w-xl text-[15px] leading-relaxed">
-            We read the last videos, compare winners against flops, and surface patterns that are quantified,
-            comparative, and cited to the exact videos that prove them.
-          </p>
 
           <form
-            className="mt-8 flex flex-col sm:flex-row gap-3 max-w-2xl"
+            className="mt-9 flex flex-col sm:flex-row gap-3 max-w-2xl"
             onSubmit={(e) => {
               e.preventDefault();
               runAnalyze();
             }}
           >
-            <div className="flex-1 flex items-center gap-3 border border-line bg-panel px-4 py-3">
+            <div className="flex-1 flex items-center gap-3 border border-line bg-panel px-4 py-3.5 focus-within:border-lime/50 transition">
               <span className="font-mono text-lime text-sm">▸</span>
               <input
                 value={url}
@@ -151,15 +305,15 @@ export default function Page() {
             <button
               type="submit"
               disabled={phase === 'analyzing'}
-              className="glow bg-lime text-ink font-semibold text-sm px-7 py-3 hover:brightness-95 transition disabled:opacity-60"
+              className="glow bg-lime text-ink font-semibold text-sm px-8 py-3.5 hover:brightness-95 transition disabled:opacity-60"
             >
-              {phase === 'analyzing' ? 'Analyzing…' : 'Analyze'}
+              {phase === 'analyzing' ? 'Analyzing…' : 'Analyze →'}
             </button>
           </form>
 
           {/* error / A2 example buttons */}
           {error ? (
-            <div className="mt-6 border border-line bg-panel p-4 max-w-2xl">
+            <div className="mt-6 border border-coral/30 bg-coral/5 p-4 max-w-2xl reveal">
               <p className="text-[14px] text-text">{error.message}</p>
               {error.examples?.length ? (
                 <div className="mt-3 flex flex-wrap gap-2">
@@ -180,10 +334,10 @@ export default function Page() {
 
         {/* loading state */}
         {phase === 'analyzing' ? (
-          <div className="border-y border-line py-16 text-center">
-            <div className="relative mx-auto w-64 h-px bg-line overflow-hidden scanbar" />
-            <p className="mt-5 font-mono text-[12px] tracking-[0.2em] text-muted">
-              RUNNING COMPARATIVE AUTOPSY · WINNERS vs FLOPS
+          <div className="border-y border-line py-20 text-center">
+            <div className="relative mx-auto w-72 h-px bg-line overflow-hidden scanbar" />
+            <p className="mt-6 font-mono text-[12px] tracking-[0.25em] text-muted">
+              READING TITLES · HOOKS · RETENTION — WINNERS vs FLOPS
             </p>
           </div>
         ) : null}
@@ -191,82 +345,69 @@ export default function Page() {
         {/* results */}
         {result && phase === 'done' ? (
           <>
-            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-line py-3 font-mono text-[12px] text-muted">
+            {/* channel meta strip */}
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-line py-3 font-mono text-[12px] text-muted reveal">
               <span className="text-text">{result.channel.handle}</span>
               {result.channel.subscriberCount ? (
-                <span>
-                  subs <span className="text-text">{result.channel.subscriberCount}</span>
-                </span>
+                <span>subs <span className="text-text">{result.channel.subscriberCount}</span></span>
               ) : null}
-              <span>
-                analyzed <span className="text-text">{result.channel.analyzed}</span> videos
-              </span>
+              <span>analyzed <span className="text-text">{result.channel.analyzed}</span> videos</span>
               <span className="ml-auto text-faint">{result.source === 'cached' ? 'safety-net data' : 'live analysis'}</span>
             </div>
 
-            <section className="pt-10">
+            {/* performance ladder */}
+            {videos.length ? (
+              <section className="pt-10 reveal">
+                <PerformanceLadder videos={videos} isWin={isWin} />
+              </section>
+            ) : null}
+
+            {/* patterns */}
+            <section className="pt-12">
               <div className="flex items-baseline justify-between mb-5">
-                <h2 className="font-mono text-[12px] tracking-[0.25em] text-faint">AUTOPSY · {patterns.length} PATTERNS</h2>
-                <span className="font-mono text-[11px] text-faint">winners vs flops</span>
+                <h2 className="font-display text-2xl text-text">
+                  The autopsy<span className="text-faint"> · {patterns.length} patterns</span>
+                </h2>
+                <span className="font-mono text-[11px] text-faint">why winners won</span>
               </div>
-              <div className="grid md:grid-cols-3 gap-4">
-                {patterns.map((p) => (
-                  <PatternCard key={p.id} p={p} />
+              <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
+                {patterns.map((p, i) => (
+                  <PatternCard key={p.id} p={p} idx={i} videoById={videoById} isWin={isWin} channelMax={channelMax} />
                 ))}
               </div>
 
-              <div className="mt-8 flex items-center gap-4">
+              <div className="mt-9 flex flex-wrap items-center gap-4">
                 <button
                   onClick={runGenerate}
                   disabled={genLoading}
-                  className="glow bg-lime text-ink font-semibold text-sm px-7 py-3 hover:brightness-95 transition disabled:opacity-60"
+                  className="glow bg-lime text-ink font-semibold text-sm px-8 py-3.5 hover:brightness-95 transition disabled:opacity-60"
                 >
                   {genLoading ? 'Engineering next week…' : 'Generate next week →'}
                 </button>
-                <span className="font-mono text-[11px] text-faint">flows the patterns above into a 7-day plan</span>
+                <span className="font-mono text-[11px] text-faint">flows these patterns into a 7-day plan</span>
               </div>
             </section>
 
+            {/* week plan */}
             {plan ? (
               <section className="pt-14">
                 <div className="flex items-baseline justify-between mb-5">
-                  <h2 className="font-mono text-[12px] tracking-[0.25em] text-faint">NEXT WEEK · ENGINEERED</h2>
-                  <span className="font-mono text-[11px] text-faint">each row cites its source pattern</span>
+                  <h2 className="font-display text-2xl text-text">
+                    Next week<span className="text-faint"> · engineered</span>
+                  </h2>
+                  <span className="font-mono text-[11px] text-faint">every day cites its source pattern</span>
                 </div>
-                <div className="border border-line overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[820px]">
-                    <thead>
-                      <tr className="font-mono text-[10px] tracking-[0.2em] text-faint">
-                        <th className="px-4 py-3 font-normal border-b border-line">DAY</th>
-                        <th className="px-4 py-3 font-normal border-b border-line">HOOK</th>
-                        <th className="px-4 py-3 font-normal border-b border-line">SCRIPT OUTLINE</th>
-                        <th className="px-4 py-3 font-normal border-b border-line">THUMBNAIL</th>
-                        <th className="px-4 py-3 font-normal border-b border-line">POST</th>
-                        <th className="px-4 py-3 font-normal border-b border-line">FROM</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {plan.map((r, i) => (
-                        <tr key={r.day + i} className={'align-top ' + (i % 2 ? 'bg-panel/40' : '')}>
-                          <td className="px-4 py-4 font-mono text-[12px] text-lime border-b border-line whitespace-nowrap">{r.day}</td>
-                          <td className="px-4 py-4 text-[14px] font-medium text-text border-b border-line max-w-[220px]">{r.hook}</td>
-                          <td className="px-4 py-4 text-[13px] text-muted border-b border-line max-w-[300px] leading-relaxed">{r.scriptOutline}</td>
-                          <td className="px-4 py-4 text-[13px] text-muted border-b border-line max-w-[200px]">{r.thumbnailConcept}</td>
-                          <td className="px-4 py-4 font-mono text-[12px] text-text border-b border-line whitespace-nowrap">{r.postTime}</td>
-                          <td className="px-4 py-4 border-b border-line whitespace-nowrap">
-                            <span className="font-mono text-[11px] text-lime border border-lime/30 bg-lime/5 px-2 py-0.5">P{r.basedOnPattern}</span>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
+                <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                  {plan.map((r, i) => (
+                    <DayCard key={r.day + i} r={r} idx={i} />
+                  ))}
                 </div>
               </section>
             ) : null}
           </>
         ) : null}
 
-        <footer className="pt-16 font-mono text-[11px] text-faint">
+        <footer className="pt-20 font-mono text-[11px] text-faint">
           AI·MCN — the AI manager for solo creators · live on InsForge · autopsy by Claude Opus 4.8
         </footer>
       </main>
