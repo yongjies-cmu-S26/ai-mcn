@@ -4,6 +4,7 @@ import { useMemo, useState } from 'react';
 import {
   analyze,
   generate,
+  visualize,
   ApiError,
   type AnalyzeResult,
   type Pattern,
@@ -21,6 +22,40 @@ function fmtViews(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 2).replace(/\.?0+$/, '') + 'M';
   if (n >= 1_000) return Math.round(n / 1_000) + 'K';
   return String(n);
+}
+
+// Live channels carry real 11-char YouTube ids → public thumbnails (i.ytimg, free + instant).
+// Seeded demo fixtures use synthetic ids ('vid_07') → no real image, so we render a tile instead.
+function ytThumb(id: string): string | null {
+  return /^[A-Za-z0-9_-]{11}$/.test(id) ? `https://i.ytimg.com/vi/${id}/hqdefault.jpg` : null;
+}
+
+/* A video thumbnail with a winner/flop ring; falls back to a colored tile when there is no
+   real image (demo fixtures) or the image 404s. */
+function Thumb({ video, win, className = '' }: { video?: Video; win: boolean; className?: string }) {
+  const [err, setErr] = useState(false);
+  const url = video ? ytThumb(video.id) : null;
+  const ring = win ? 'ring-lime/60' : 'ring-coral/60';
+  if (url && !err) {
+    return (
+      // eslint-disable-next-line @next/next/no-img-element
+      <img
+        src={url}
+        alt={video?.title ?? ''}
+        loading="lazy"
+        onError={() => setErr(true)}
+        className={`object-cover bg-panel2 ring-1 ${ring} ${className}`}
+      />
+    );
+  }
+  return (
+    <div
+      className={`ring-1 ${ring} ${className} flex items-center justify-center overflow-hidden`}
+      style={{ background: win ? 'linear-gradient(135deg,#1b2a1a,#0c0e11)' : 'linear-gradient(135deg,#2a1614,#0c0e11)' }}
+    >
+      <span className={'font-mono text-[8px] ' + (win ? 'text-lime/70' : 'text-coral/70')}>{win ? 'WIN' : 'FLOP'}</span>
+    </div>
+  );
 }
 
 /* ------------------------------------------------------------------ */
@@ -44,8 +79,9 @@ function PerformanceLadder({ videos, isWin }: { videos: Video[]; isWin: (id: str
           const pct = Math.max(2, (v.views / max) * 100);
           return (
             <div key={v.id} className="group grid grid-cols-[1fr] sm:grid-cols-[minmax(0,260px)_1fr_auto] items-center gap-x-4 gap-y-1">
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span className="font-mono text-[11px] text-faint w-5 shrink-0">{String(i + 1).padStart(2, '0')}</span>
+                <Thumb video={v} win={win} className="w-12 h-7 rounded-md shrink-0 hidden sm:block" />
                 <span className="truncate text-[13px] text-muted group-hover:text-text transition" title={v.title}>
                   {v.title}
                 </span>
@@ -118,8 +154,8 @@ function PatternCard({
             const win = isWin(id);
             const pct = v ? Math.max(3, (v.views / channelMax) * 100) : 0;
             return (
-              <div key={id} className="flex items-center gap-2">
-                <span className="font-mono text-[10px] text-faint w-12 shrink-0">{id}</span>
+              <div key={id} className="flex items-center gap-2" title={v?.title}>
+                <Thumb video={v} win={win} className="w-9 h-[22px] rounded shrink-0" />
                 <div className="flex-1 h-2 rounded-full bg-line/30 overflow-hidden">
                   <div
                     className="h-full rounded-full bar-grow"
@@ -168,6 +204,23 @@ const THUMB_GRADIENTS = [
 
 function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
   const [open, setOpen] = useState(false);
+  const [img, setImg] = useState<string | null>(null);
+  const [imgLoading, setImgLoading] = useState(false);
+  const [imgErr, setImgErr] = useState(false);
+
+  async function runVisualize() {
+    if (imgLoading) return;
+    setImgErr(false);
+    setImgLoading(true);
+    try {
+      setImg(await visualize(r.hook, r.thumbnailConcept));
+    } catch {
+      setImgErr(true); // edge function not deployed / no image model -> keep the gradient tile
+    } finally {
+      setImgLoading(false);
+    }
+  }
+
   return (
     <div
       className="card-hover reveal rounded-2xl border border-line bg-panel flex flex-col overflow-hidden"
@@ -178,15 +231,31 @@ function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
         <span className="font-mono text-[10px] text-muted border border-line rounded-full px-2 py-0.5">{r.postTime}</span>
       </div>
 
-      {/* mocked thumbnail tile */}
+      {/* thumbnail tile — text concept by default; an AI mockup once 'visualize' is tapped */}
       <div
         className="mx-3.5 mt-3 aspect-video relative overflow-hidden rounded-xl border border-line"
         style={{ background: THUMB_GRADIENTS[idx % THUMB_GRADIENTS.length] }}
       >
-        <div className="absolute inset-0 p-3 flex items-end">
-          <p className="font-display text-[15px] leading-tight text-text clamp-2">{r.thumbnailConcept}</p>
-        </div>
+        {img ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={img} alt={r.thumbnailConcept} className="absolute inset-0 w-full h-full object-cover" />
+        ) : (
+          <div className="absolute inset-0 p-3 flex items-end">
+            <p className="font-display text-[15px] leading-tight text-text clamp-2">{r.thumbnailConcept}</p>
+          </div>
+        )}
         <span className="absolute top-2 left-2 font-mono text-[9px] tracking-[0.18em] text-faint">thumbnail</span>
+        <button
+          onClick={runVisualize}
+          disabled={imgLoading}
+          className="absolute top-2 right-2 font-mono text-[9px] tracking-[0.12em] rounded-full px-2 py-1 bg-ink/70 backdrop-blur-sm text-lime hover:bg-ink/90 transition disabled:opacity-70"
+          aria-label="Generate an AI thumbnail mockup"
+        >
+          {imgLoading ? 'generating…' : img ? 'redo ✦' : 'visualize ✦'}
+        </button>
+        {imgErr ? (
+          <span className="absolute bottom-2 right-2 font-mono text-[8px] text-coral/80">image unavailable</span>
+        ) : null}
       </div>
 
       <div className="px-3.5 pt-3 pb-4 flex flex-col flex-1">

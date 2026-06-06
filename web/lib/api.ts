@@ -77,3 +77,17 @@ export async function generate(autopsy: Autopsy): Promise<PlanRow[]> {
   if (!res.ok) throw new ApiError(body?.message ?? 'Could not generate next week.');
   return (body.nextWeek ?? []) as PlanRow[];
 }
+
+// Optional, on-demand: turn a day's text thumbnail-concept into a generated image mockup.
+// Requires the `visualize` edge function to be deployed; callers should treat a thrown error
+// as "no image" and keep their fallback tile.
+export async function visualize(hook: string, thumbnailConcept: string): Promise<string> {
+  const res = await fetch(`${FUNCTIONS_BASE}/visualize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hook, thumbnailConcept }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok || !body?.imageUrl) throw new ApiError(body?.message ?? 'Could not visualize thumbnail.');
+  return body.imageUrl as string;
+}
