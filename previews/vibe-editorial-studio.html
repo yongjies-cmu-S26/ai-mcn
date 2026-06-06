@@ -1,0 +1,248 @@
+<!doctype html>
+<!--
+  AI·MCN — VIBE B: "Editorial Studio"
+  Standalone preview. Double-click to open in a browser (no install needed).
+  Same product surface as Vibe A; only the aesthetic differs.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI·MCN — Editorial Studio (Vibe B)</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Schibsted+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            paper:  '#F7F4ED',
+            paper2: '#FBF9F3',
+            ink:    '#16140F',
+            soft:   '#3C382F',
+            muted:  '#6B6457',
+            faint:  '#A39B8B',
+            rule:   '#E2DCD0',
+            accent: '#E5482F',
+          },
+          fontFamily: {
+            serif: ['"Instrument Serif"', 'Georgia', 'serif'],
+            sans:  ['"Schibsted Grotesk"', 'system-ui', 'sans-serif'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    html, body { background:#F7F4ED; }
+    ::selection { background:#E5482F; color:#FBF9F3; }
+    .tnum { font-variant-numeric: tabular-nums; }
+    .row-hover { transition: background .18s ease; }
+    .row-hover:hover { background:#FBF9F3; }
+    .underline-grow { background-image: linear-gradient(#16140F,#16140F); background-repeat:no-repeat; background-position: 0 100%; background-size: 100% 1px; }
+  </style>
+</head>
+<body class="font-sans text-ink antialiased">
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    /* ---- shared mock data (identical across both vibes) ---- */
+    const CHANNEL = { handle: "@MrCreator", subs: "1.24M", analyzed: 20, breakouts: 4 };
+
+    const PATTERNS = [
+      {
+        id: "01", tag: "Title",
+        claim: "Your four breakouts all open the title with a number or bracket — your flops never do.",
+        metric: "+312%", unit: "vs channel average views",
+        detail: "Winners: “7 things…”, “$200 setup.”  Flops: “My thoughts on…”, “A quick update.”",
+        evidence: ["vid_04", "vid_09", "vid_12", "vid_18"],
+      },
+      {
+        id: "02", tag: "Thumbnail",
+        claim: "Your top thumbnails are over 40% face close-up with one high-contrast object; flops go wide and busy.",
+        metric: "2.4×", unit: "click-through rate",
+        detail: "Three or more focal points lands you in your lowest click-through quartile every time.",
+        evidence: ["vid_04", "vid_07", "vid_15"],
+      },
+      {
+        id: "03", tag: "Hook · Timing",
+        claim: "Winners open with a three-second open loop (“I didn’t expect…”); flops front-load context.",
+        metric: "+58%", unit: "average view duration",
+        detail: "Flops average eleven seconds of intro before the hook lands — viewers leave at 0:09.",
+        evidence: ["vid_09", "vid_12", "vid_20"],
+      },
+    ];
+
+    const PLAN = [
+      { day: "Monday",    hook: "The 7 mistakes killing your first video", outline: "Cold-open the worst mistake → rapid 7-count with proof clips → “fix #1 doubled my views.”", thumb: "Tight face close-up · giant “7” · red strike-through", time: "4:00 PM", from: "P1 · Title-number" },
+      { day: "Tuesday",   hook: "I rebuilt my whole setup for $200", outline: "Tease the result → fast teardown → reveal it beats the $2k rig.", thumb: "Single object hero · shocked face · price tag", time: "5:30 PM", from: "P2 · Face + object" },
+      { day: "Wednesday", hook: "I didn’t expect this on day 12…", outline: "Open loop in the first 3s → compress the twelve days → the unexpected turn.", thumb: "Face mid-reaction · calendar “12”", time: "4:30 PM", from: "P3 · Open-loop hook" },
+      { day: "Thursday",  hook: "5 tools that feel illegal to know", outline: "Number hook → five fast demos, best last → call to try.", thumb: "Face + one screen · big “5” · contrast bg", time: "6:00 PM", from: "P1 · Title-number" },
+      { day: "Friday",    hook: "Why your views drop at 3 minutes", outline: "Hook on the cliff → show the retention graph → the fix.", thumb: "Close-up + red retention line", time: "5:00 PM", from: "P3 · Open-loop hook" },
+      { day: "Saturday",  hook: "I copied the top thumbnails for a week", outline: "Tease the CTR result → run the experiment → what actually moved.", thumb: "High-contrast face · single object", time: "11:00 AM", from: "P2 · Face + object" },
+      { day: "Sunday",    hook: "3 edits that 2× my watch time", outline: "Number + payoff promise → three before/afters → recap.", thumb: "Split before/after · big “3”", time: "10:00 AM", from: "P1 · Title-number" },
+    ];
+
+    function Eyebrow({ children }) {
+      return <span className="text-[11px] font-semibold uppercase tracking-[0.22em] text-muted">{children}</span>;
+    }
+
+    function PatternBlock({ p }) {
+      return (
+        <article className="grid md:grid-cols-[64px_1fr_220px] gap-6 md:gap-10 py-10 border-t border-rule">
+          {/* index */}
+          <div className="font-serif text-5xl leading-none text-faint">{p.id}</div>
+
+          {/* claim */}
+          <div>
+            <Eyebrow>{p.tag}</Eyebrow>
+            <p className="mt-3 font-serif text-[28px] leading-[1.18] text-ink">{p.claim}</p>
+            <p className="mt-4 text-[14px] leading-relaxed text-muted max-w-xl">{p.detail}</p>
+            <div className="mt-5 flex flex-wrap items-center gap-2">
+              <span className="text-[11px] uppercase tracking-[0.18em] text-faint">Proof</span>
+              {p.evidence.map((e) => (
+                <span key={e} className="text-[12px] tnum text-soft border-b border-ink/30 pb-px">{e}</span>
+              ))}
+            </div>
+          </div>
+
+          {/* metric */}
+          <div className="md:text-right md:border-l md:border-rule md:pl-8">
+            <div className="font-serif text-5xl tnum text-accent leading-none">{p.metric}</div>
+            <div className="mt-2 text-[12px] uppercase tracking-[0.16em] text-muted">{p.unit}</div>
+          </div>
+        </article>
+      );
+    }
+
+    function App() {
+      return (
+        <div className="min-h-screen">
+          {/* top bar */}
+          <header className="border-b border-rule">
+            <div className="max-w-[1080px] mx-auto px-6 h-16 flex items-center justify-between">
+              <div className="flex items-baseline gap-3">
+                <span className="font-serif text-2xl tracking-tight">AI·MCN</span>
+                <span className="text-[11px] uppercase tracking-[0.22em] text-muted">The Manager, Automated</span>
+              </div>
+              <div className="flex items-center gap-4">
+                <span className="text-[11px] uppercase tracking-[0.2em] text-faint">Sample preview</span>
+                <span className="text-[12px] text-soft flex items-center gap-2">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-accent"></span> Live
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-[1080px] mx-auto px-6 pb-28">
+            {/* hero */}
+            <section className="pt-16 pb-12 max-w-3xl">
+              <Eyebrow>Comparative channel autopsy</Eyebrow>
+              <h1 className="mt-5 font-serif text-6xl sm:text-7xl leading-[0.98] tracking-tight">
+                We read your last twenty videos and tell you
+                <span className="italic text-accent"> why the wins won.</span>
+              </h1>
+              <p className="mt-6 text-[16px] leading-relaxed text-soft max-w-xl">
+                Then it flows that exact insight into next week’s content — engineered to repeat the win.
+                Every claim is quantified, comparative, and cited to the videos that prove it.
+              </p>
+
+              <div className="mt-10 flex flex-col sm:flex-row items-stretch sm:items-end gap-4 max-w-2xl">
+                <label className="flex-1">
+                  <span className="block font-serif italic text-lg text-muted mb-2">Paste a channel</span>
+                  <input
+                    defaultValue="youtube.com/@MrCreator"
+                    className="w-full bg-transparent outline-none text-lg text-ink underline-grow pb-2 placeholder:text-faint"
+                  />
+                </label>
+                <button className="bg-ink text-paper2 text-[15px] font-medium px-8 py-3.5 hover:bg-accent transition-colors">
+                  Analyze
+                </button>
+              </div>
+            </section>
+
+            {/* channel strip */}
+            <div className="flex flex-wrap items-baseline gap-x-8 gap-y-2 border-y border-rule py-4 text-[13px] text-muted">
+              <span className="font-serif text-lg text-ink">{CHANNEL.handle}</span>
+              <span>{CHANNEL.subs} subscribers</span>
+              <span>{CHANNEL.analyzed} videos analyzed</span>
+              <span><span className="text-accent font-medium">{CHANNEL.breakouts}</span> breakouts</span>
+              <span className="ml-auto text-faint">18.2s</span>
+            </div>
+
+            {/* autopsy */}
+            <section className="pt-12">
+              <div className="flex items-baseline justify-between">
+                <h2 className="font-serif text-3xl">The autopsy</h2>
+                <span className="text-[12px] uppercase tracking-[0.18em] text-muted">Winners vs. flops · {PATTERNS.length} patterns</span>
+              </div>
+
+              <div className="mt-2">
+                {PATTERNS.map((p) => <PatternBlock key={p.id} p={p} />)}
+              </div>
+
+              <div className="border-t border-rule pt-10 flex flex-col sm:flex-row sm:items-center gap-4">
+                <button className="bg-ink text-paper2 text-[15px] font-medium px-8 py-3.5 hover:bg-accent transition-colors">
+                  Generate next week →
+                </button>
+                <span className="text-[13px] text-muted">Flows the patterns above into a seven-day plan.</span>
+              </div>
+            </section>
+
+            {/* next week */}
+            <section className="pt-20">
+              <div className="flex items-baseline justify-between mb-2">
+                <h2 className="font-serif text-3xl">Next week, engineered</h2>
+                <span className="text-[12px] uppercase tracking-[0.18em] text-muted">Each row cites its source pattern</span>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[820px]">
+                  <thead>
+                    <tr className="text-[11px] uppercase tracking-[0.18em] text-muted">
+                      <th className="py-3 pr-4 font-medium border-b border-ink/40">Day</th>
+                      <th className="py-3 pr-4 font-medium border-b border-ink/40">Hook</th>
+                      <th className="py-3 pr-4 font-medium border-b border-ink/40">Script outline</th>
+                      <th className="py-3 pr-4 font-medium border-b border-ink/40">Thumbnail</th>
+                      <th className="py-3 pr-4 font-medium border-b border-ink/40">Post</th>
+                      <th className="py-3 font-medium border-b border-ink/40">Based on</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {PLAN.map((r) => (
+                      <tr key={r.day} className="row-hover align-top">
+                        <td className="py-5 pr-4 font-serif text-xl text-ink border-b border-rule whitespace-nowrap">{r.day}</td>
+                        <td className="py-5 pr-4 text-[15px] font-medium text-ink border-b border-rule max-w-[220px]">{r.hook}</td>
+                        <td className="py-5 pr-4 text-[13.5px] text-muted border-b border-rule max-w-[300px] leading-relaxed">{r.outline}</td>
+                        <td className="py-5 pr-4 text-[13.5px] text-muted border-b border-rule max-w-[200px]">{r.thumb}</td>
+                        <td className="py-5 pr-4 text-[13.5px] tnum text-soft border-b border-rule whitespace-nowrap">{r.time}</td>
+                        <td className="py-5 border-b border-rule whitespace-nowrap">
+                          <span className="text-[12px] text-accent border-b border-accent/40 pb-px">{r.from}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <footer className="pt-20 text-[12px] text-faint">
+              AI·MCN — the AI manager for solo creators · sample preview · vibe B “editorial studio”
+            </footer>
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>

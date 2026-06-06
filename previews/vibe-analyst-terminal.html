@@ -1,0 +1,262 @@
+<!doctype html>
+<!--
+  AI·MCN — VIBE A: "Analyst Terminal"
+  Standalone preview. Double-click to open in a browser (no install needed).
+  Same product surface as Vibe B; only the aesthetic differs.
+-->
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AI·MCN — Analyst Terminal (Vibe A)</title>
+
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      theme: {
+        extend: {
+          colors: {
+            ink:   '#0A0B0D',
+            panel: '#111317',
+            panel2:'#15181D',
+            line:  '#23262B',
+            text:  '#E7E9EA',
+            muted: '#8A9099',
+            faint: '#5A6069',
+            lime:  '#C2F94B',
+          },
+          fontFamily: {
+            display: ['"Space Grotesk"', 'system-ui', 'sans-serif'],
+            mono:    ['"IBM Plex Mono"', 'ui-monospace', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style>
+    html, body { background:#0A0B0D; }
+    body {
+      background-image:
+        linear-gradient(rgba(255,255,255,0.022) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255,255,255,0.022) 1px, transparent 1px);
+      background-size: 46px 46px;
+      background-position: center top;
+    }
+    ::selection { background:#C2F94B; color:#0A0B0D; }
+    .glow { box-shadow: 0 0 0 1px rgba(194,249,75,0.18), 0 0 40px -10px rgba(194,249,75,0.35); }
+    .card-hover { transition: border-color .18s ease, transform .18s ease, background .18s ease; }
+    .card-hover:hover { border-color:#3a4047; transform: translateY(-2px); background:#15181D; }
+  </style>
+</head>
+<body class="font-display text-text antialiased">
+  <div id="root"></div>
+
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js" crossorigin></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+  <script type="text/babel">
+    const { useState } = React;
+
+    /* ---- shared mock data (identical across both vibes) ---- */
+    const CHANNEL = { handle: "@MrCreator", subs: "1.24M", analyzed: 20, breakouts: 4 };
+
+    const PATTERNS = [
+      {
+        id: "01", tag: "TITLE",
+        claim: "Your 4 breakouts all open the title with a number or bracket — your flops never do.",
+        metric: "+312%", unit: "vs channel avg views", dir: "up",
+        detail: "Winners: “7 things…”, “$200 setup”.  Flops: “My thoughts on…”, “A quick update”.",
+        evidence: ["vid_04", "vid_09", "vid_12", "vid_18"],
+      },
+      {
+        id: "02", tag: "THUMBNAIL",
+        claim: "Top thumbnails are >40% face close-up with one high-contrast object; flops go wide and busy.",
+        metric: "2.4×", unit: "click-through rate", dir: "up",
+        detail: "3+ focal points correlates with your lowest-CTR quartile every time.",
+        evidence: ["vid_04", "vid_07", "vid_15"],
+      },
+      {
+        id: "03", tag: "HOOK · TIMING",
+        claim: "Winners open with a 3-second open loop (“I didn’t expect…”); flops front-load context.",
+        metric: "+58%", unit: "avg view duration", dir: "up",
+        detail: "Flops average 11s of intro before the hook lands — viewers leave at 0:09.",
+        evidence: ["vid_09", "vid_12", "vid_20"],
+      },
+    ];
+
+    const PLAN = [
+      { day: "MON", hook: "The 7 mistakes killing your first video", outline: "Cold-open the worst mistake → rapid 7-count w/ proof clips → “fix #1 doubled my views”.", thumb: "Tight face close-up · giant “7” · red strike-through", time: "16:00", from: "P1" },
+      { day: "TUE", hook: "I rebuilt my whole setup for $200", outline: "Tease the result → fast teardown → reveal it beats the $2k rig.", thumb: "Single object hero · shocked face · price tag", time: "17:30", from: "P2" },
+      { day: "WED", hook: "I didn’t expect this on day 12…", outline: "Open loop in first 3s → compress the 12 days → the unexpected turn.", thumb: "Face mid-reaction · calendar “12”", time: "16:30", from: "P3" },
+      { day: "THU", hook: "5 tools that feel illegal to know", outline: "Number hook → 5 fast demos, best last → CTA to try.", thumb: "Face + one screen · big “5” · contrast bg", time: "18:00", from: "P1" },
+      { day: "FRI", hook: "Why your views drop at 3 minutes", outline: "Hook on the cliff → show the retention graph → the fix.", thumb: "Close-up + red retention line", time: "17:00", from: "P3" },
+      { day: "SAT", hook: "I copied the top thumbnails for a week", outline: "Tease the CTR result → run the experiment → what actually moved.", thumb: "High-contrast face · single object", time: "11:00", from: "P2" },
+      { day: "SUN", hook: "3 edits that 2× my watch time", outline: "Number + payoff promise → 3 before/afters → recap.", thumb: "Split before/after · big “3”", time: "10:00", from: "P1" },
+    ];
+
+    function Chip({ children, accent }) {
+      return (
+        <span className={"inline-flex items-center gap-1.5 font-mono text-[11px] tracking-wide px-2 py-1 border " +
+          (accent ? "border-lime/30 text-lime bg-lime/5" : "border-line text-muted")}>
+          {children}
+        </span>
+      );
+    }
+
+    function PatternCard({ p }) {
+      return (
+        <div className="card-hover border border-line bg-panel p-5 flex flex-col h-full">
+          <div className="flex items-center justify-between">
+            <span className="font-mono text-[11px] tracking-[0.2em] text-faint">PATTERN {p.id}</span>
+            <span className="font-mono text-[11px] tracking-[0.2em] text-muted border border-line px-2 py-0.5">{p.tag}</span>
+          </div>
+
+          <p className="mt-4 text-[17px] leading-snug font-medium text-text">{p.claim}</p>
+
+          <div className="mt-5 flex items-baseline gap-2">
+            <span className="font-mono text-3xl font-semibold text-lime">{p.dir === "up" ? "▲" : "▼"} {p.metric}</span>
+            <span className="font-mono text-[11px] tracking-wide text-muted">{p.unit}</span>
+          </div>
+
+          <p className="mt-4 text-[13px] leading-relaxed text-muted border-l border-line pl-3">{p.detail}</p>
+
+          <div className="mt-auto pt-5">
+            <div className="font-mono text-[10px] tracking-[0.2em] text-faint mb-2">EVIDENCE</div>
+            <div className="flex flex-wrap gap-1.5">
+              {p.evidence.map((e) => (
+                <span key={e} className="font-mono text-[11px] text-text border border-line px-2 py-0.5">{e}</span>
+              ))}
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    function App() {
+      return (
+        <div className="min-h-screen">
+          {/* top bar */}
+          <header className="sticky top-0 z-10 border-b border-line bg-ink/85 backdrop-blur">
+            <div className="max-w-[1140px] mx-auto px-6 h-14 flex items-center justify-between">
+              <div className="flex items-center gap-3">
+                <span className="inline-block w-3.5 h-3.5 bg-lime"></span>
+                <span className="font-mono text-sm tracking-[0.25em] text-text">AI·MCN</span>
+                <span className="hidden sm:inline font-mono text-[11px] tracking-[0.2em] text-faint">creators / intel</span>
+              </div>
+              <div className="flex items-center gap-3">
+                <Chip>SAMPLE DATA</Chip>
+                <span className="font-mono text-[11px] tracking-wide text-muted flex items-center gap-1.5">
+                  <span className="inline-block w-1.5 h-1.5 rounded-full bg-lime animate-pulse"></span> LIVE
+                </span>
+              </div>
+            </div>
+          </header>
+
+          <main className="max-w-[1140px] mx-auto px-6 pb-24">
+            {/* hero / command line */}
+            <section className="pt-14 pb-10">
+              <p className="font-mono text-[11px] tracking-[0.25em] text-lime">COMPARATIVE CHANNEL AUTOPSY</p>
+              <h1 className="mt-4 text-4xl sm:text-5xl font-semibold leading-[1.05] tracking-tight max-w-3xl">
+                Paste a channel. See <span className="text-lime">why the wins won</span>—then ship next week.
+              </h1>
+              <p className="mt-4 text-muted max-w-xl text-[15px] leading-relaxed">
+                We read the last 20 videos, compare winners against flops, and surface patterns that are
+                quantified, comparative, and cited to the exact videos that prove them.
+              </p>
+
+              <div className="mt-8 flex flex-col sm:flex-row gap-3 max-w-2xl">
+                <div className="flex-1 flex items-center gap-3 border border-line bg-panel px-4 py-3">
+                  <span className="font-mono text-lime text-sm">▸</span>
+                  <input
+                    defaultValue="youtube.com/@MrCreator"
+                    className="flex-1 bg-transparent outline-none font-mono text-sm text-text placeholder:text-faint"
+                  />
+                  <span className="font-mono text-[11px] text-faint">⏎</span>
+                </div>
+                <button className="glow bg-lime text-ink font-semibold text-sm px-7 py-3 hover:brightness-95 transition">
+                  Analyze
+                </button>
+              </div>
+            </section>
+
+            {/* channel strip */}
+            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 border-y border-line py-3 font-mono text-[12px] text-muted">
+              <span className="text-text">{CHANNEL.handle}</span>
+              <span>subs <span className="text-text">{CHANNEL.subs}</span></span>
+              <span>analyzed <span className="text-text">{CHANNEL.analyzed}</span> videos</span>
+              <span>breakouts <span className="text-lime">{CHANNEL.breakouts}</span></span>
+              <span className="ml-auto text-faint">elapsed 18.2s</span>
+            </div>
+
+            {/* autopsy */}
+            <section className="pt-10">
+              <div className="flex items-baseline justify-between mb-5">
+                <h2 className="font-mono text-[12px] tracking-[0.25em] text-faint">AUTOPSY · {PATTERNS.length} PATTERNS</h2>
+                <span className="font-mono text-[11px] text-faint">winners vs flops</span>
+              </div>
+              <div className="grid md:grid-cols-3 gap-4">
+                {PATTERNS.map((p) => <PatternCard key={p.id} p={p} />)}
+              </div>
+
+              <div className="mt-8 flex items-center gap-4">
+                <button className="glow bg-lime text-ink font-semibold text-sm px-7 py-3 hover:brightness-95 transition">
+                  Generate next week →
+                </button>
+                <span className="font-mono text-[11px] text-faint">flows the patterns above into a 7-day plan</span>
+              </div>
+            </section>
+
+            {/* next week */}
+            <section className="pt-14">
+              <div className="flex items-baseline justify-between mb-5">
+                <h2 className="font-mono text-[12px] tracking-[0.25em] text-faint">NEXT WEEK · ENGINEERED</h2>
+                <span className="font-mono text-[11px] text-faint">each row cites its source pattern</span>
+              </div>
+
+              <div className="border border-line overflow-x-auto">
+                <table className="w-full text-left border-collapse min-w-[820px]">
+                  <thead>
+                    <tr className="font-mono text-[10px] tracking-[0.2em] text-faint">
+                      <th className="px-4 py-3 font-normal border-b border-line">DAY</th>
+                      <th className="px-4 py-3 font-normal border-b border-line">HOOK</th>
+                      <th className="px-4 py-3 font-normal border-b border-line">SCRIPT OUTLINE</th>
+                      <th className="px-4 py-3 font-normal border-b border-line">THUMBNAIL</th>
+                      <th className="px-4 py-3 font-normal border-b border-line">POST</th>
+                      <th className="px-4 py-3 font-normal border-b border-line">FROM</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {PLAN.map((r, i) => (
+                      <tr key={r.day} className={"align-top " + (i % 2 ? "bg-panel/40" : "")}>
+                        <td className="px-4 py-4 font-mono text-[12px] text-lime border-b border-line whitespace-nowrap">{r.day}</td>
+                        <td className="px-4 py-4 text-[14px] font-medium text-text border-b border-line max-w-[220px]">{r.hook}</td>
+                        <td className="px-4 py-4 text-[13px] text-muted border-b border-line max-w-[300px] leading-relaxed">{r.outline}</td>
+                        <td className="px-4 py-4 text-[13px] text-muted border-b border-line max-w-[200px]">{r.thumb}</td>
+                        <td className="px-4 py-4 font-mono text-[12px] text-text border-b border-line whitespace-nowrap">{r.time}</td>
+                        <td className="px-4 py-4 border-b border-line whitespace-nowrap">
+                          <span className="font-mono text-[11px] text-lime border border-lime/30 bg-lime/5 px-2 py-0.5">{r.from}</span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+
+            <footer className="pt-14 font-mono text-[11px] text-faint">
+              AI·MCN — the AI manager for solo creators · sample preview · vibe A “analyst terminal”
+            </footer>
+          </main>
+        </div>
+      );
+    }
+
+    ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+  </script>
+</body>
+</html>
