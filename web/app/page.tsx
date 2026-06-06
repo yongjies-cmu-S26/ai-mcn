@@ -5,11 +5,13 @@ import {
   analyze,
   generate,
   visualize,
+  breakdown,
   ApiError,
   type AnalyzeResult,
   type Pattern,
   type PlanRow,
   type Video,
+  type WinBreakdown,
   type ExampleChannel,
 } from '@/lib/api';
 
@@ -22,6 +24,59 @@ function fmtViews(n: number): string {
   if (n >= 1_000_000) return (n / 1_000_000).toFixed(n >= 10_000_000 ? 0 : 2).replace(/\.?0+$/, '') + 'M';
   if (n >= 1_000) return Math.round(n / 1_000) + 'K';
   return String(n);
+}
+
+function fmtMultiple(m: number): string {
+  if (m >= 10) return Math.round(m) + '×';
+  return (Math.round(m * 10) / 10).toFixed(1).replace(/\.0$/, '') + '×';
+}
+
+function fmtAge(days: number): string {
+  if (days >= 365) return Math.round(days / 365) + 'y';
+  if (days >= 30) return Math.round(days / 30) + 'mo';
+  if (days >= 7) return Math.round(days / 7) + 'w';
+  return Math.max(1, Math.round(days)) + 'd';
+}
+
+/* Age-aware ranking. Raw views reward age (an old video had months to accumulate), so instead
+   we score each video by its *daily pace* — views per day since publish — relative to the
+   channel's own median pace. `multiple` = "this video pulls N× the channel's typical daily rate",
+   a fair outlier signal where a fresh breakout can outrank an old high-total video. */
+export type Scored = Video & { ageDays: number; vpd: number; multiple: number; engagement: number };
+
+function median(nums: number[]): number {
+  if (!nums.length) return 0;
+  const s = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+function scoreVideos(videos: Video[]): {
+  byId: Map<string, Scored>;
+  ranked: Scored[];
+  isWin: (id: string) => boolean;
+  isBreakout: (id: string) => boolean;
+  topWin: Scored | null;
+} {
+  const now = Date.now();
+  const scored: Scored[] = videos.map((v) => {
+    const published = Date.parse(v.publishedAt);
+    const ageDays = Number.isFinite(published) ? Math.max(1, (now - published) / 86_400_000) : 1;
+    const vpd = v.views / ageDays;
+    const engagement = v.views > 0 ? (v.likes + v.comments) / v.views : 0;
+    return { ...v, ageDays, vpd, engagement, multiple: 0 };
+  });
+  const medVpd = median(scored.map((s) => s.vpd)) || 1;
+  scored.forEach((s) => (s.multiple = s.vpd / medVpd));
+  const byId = new Map<string, Scored>(scored.map((s) => [s.id, s]));
+  const ranked = [...scored].sort((a, b) => b.multiple - a.multiple);
+  return {
+    byId,
+    ranked,
+    isWin: (id: string) => (byId.get(id)?.multiple ?? 0) >= 1,
+    isBreakout: (id: string) => (byId.get(id)?.multiple ?? 0) >= 3,
+    topWin: ranked[0] ?? null,
+  };
 }
 
 // Live channels carry real 11-char YouTube ids → public thumbnails (i.ytimg, free + instant).
@@ -59,31 +114,64 @@ function Thumb({ video, win, className = '' }: { video?: Video; win: boolean; cl
 }
 
 /* ------------------------------------------------------------------ */
-/* Performance ladder — the real view data, winners vs flops          */
+/* Performance ladder — age-aware pace ranking, winners vs flops       */
 /* ------------------------------------------------------------------ */
-function PerformanceLadder({ videos, isWin }: { videos: Video[]; isWin: (id: string) => boolean }) {
-  const ranked = [...videos].sort((a, b) => b.views - a.views);
-  const max = Math.max(1, ...ranked.map((v) => v.views));
+type LadderSort = 'pace' | 'views';
+
+function PerformanceLadder({
+  scored,
+  sortBy,
+  onSortChange,
+  isWin,
+  isBreakout,
+}: {
+  scored: Scored[];
+  sortBy: LadderSort;
+  onSortChange: (s: LadderSort) => void;
+  isWin: (id: string) => boolean;
+  isBreakout: (id: string) => boolean;
+}) {
+  const ranked = [...scored].sort((a, b) => (sortBy === 'views' ? b.views - a.views : b.multiple - a.multiple));
+  const maxViews = Math.max(1, ...ranked.map((v) => v.views));
+  const maxMult = Math.max(0.001, ...ranked.map((v) => v.multiple));
   return (
     <div className="rounded-2xl border border-line bg-panel/60 backdrop-blur-sm overflow-hidden">
-      <div className="flex items-center justify-between px-5 py-3.5 border-b border-line">
-        <span className="font-mono text-[11px] tracking-[0.2em] text-faint">Views · last {videos.length} videos</span>
-        <div className="flex items-center gap-4 font-mono text-[10px] tracking-[0.12em]">
-          <span className="flex items-center gap-1.5 text-lime"><i className="w-2.5 h-2.5 rounded-full bg-lime" /> winners</span>
-          <span className="flex items-center gap-1.5 text-coral"><i className="w-2.5 h-2.5 rounded-full bg-coral" /> flops</span>
+      <div className="flex items-center justify-between px-5 py-3.5 border-b border-line gap-3">
+        <span className="font-mono text-[11px] tracking-[0.2em] text-faint">
+          {sortBy === 'pace' ? 'Pace · views/day vs channel median' : 'Views · raw totals'}
+        </span>
+        <div className="flex items-center gap-4">
+          {/* sort toggle — pace de-biases age; raw views is the old, age-biased view */}
+          <div className="flex items-center rounded-full border border-line overflow-hidden font-mono text-[10px] tracking-[0.1em]">
+            {(['pace', 'views'] as LadderSort[]).map((s) => (
+              <button
+                key={s}
+                onClick={() => onSortChange(s)}
+                className={'px-2.5 py-1 transition ' + (sortBy === s ? 'bg-lime text-ink' : 'text-muted hover:text-text')}
+              >
+                {s}
+              </button>
+            ))}
+          </div>
+          <div className="hidden sm:flex items-center gap-4 font-mono text-[10px] tracking-[0.12em]">
+            <span className="flex items-center gap-1.5 text-lime"><i className="w-2.5 h-2.5 rounded-full bg-lime" /> winners</span>
+            <span className="flex items-center gap-1.5 text-coral"><i className="w-2.5 h-2.5 rounded-full bg-coral" /> flops</span>
+          </div>
         </div>
       </div>
       <div className="p-5 space-y-2.5">
         {ranked.map((v, i) => {
           const win = isWin(v.id);
-          const pct = Math.max(2, (v.views / max) * 100);
+          const breakout = isBreakout(v.id);
+          const pct = sortBy === 'views' ? Math.max(2, (v.views / maxViews) * 100) : Math.max(2, (v.multiple / maxMult) * 100);
           return (
             <div key={v.id} className="group grid grid-cols-[1fr] sm:grid-cols-[minmax(0,260px)_1fr_auto] items-center gap-x-4 gap-y-1">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="font-mono text-[11px] text-faint w-5 shrink-0">{String(i + 1).padStart(2, '0')}</span>
                 <Thumb video={v} win={win} className="w-12 h-7 rounded-md shrink-0 hidden sm:block" />
-                <span className="truncate text-[13px] text-muted group-hover:text-text transition" title={v.title}>
-                  {v.title}
+                <span className="truncate text-[13px] text-muted group-hover:text-text transition flex items-center gap-1.5" title={v.title}>
+                  {breakout ? <span className="font-mono text-[9px] text-ink bg-lime rounded-full px-1.5 py-0.5 shrink-0">POP-OFF</span> : null}
+                  <span className="truncate">{v.title}</span>
                 </span>
               </div>
               <div className="h-6 rounded-full bg-line/30 relative overflow-hidden">
@@ -98,9 +186,14 @@ function PerformanceLadder({ videos, isWin }: { videos: Video[]; isWin: (id: str
                   }}
                 />
               </div>
-              <span className={'font-mono text-[12px] tabular-nums text-right ' + (win ? 'text-lime' : 'text-coral')}>
-                {fmtViews(v.views)}
-              </span>
+              <div className="text-right leading-tight">
+                <span className={'font-mono text-[12px] tabular-nums block ' + (win ? 'text-lime' : 'text-coral')}>
+                  {sortBy === 'pace' ? fmtMultiple(v.multiple) + ' pace' : fmtViews(v.views)}
+                </span>
+                <span className="font-mono text-[9px] tabular-nums text-faint">
+                  {sortBy === 'pace' ? `${fmtViews(v.views)} · ${fmtAge(v.ageDays)}` : `${fmtMultiple(v.multiple)} pace · ${fmtAge(v.ageDays)}`}
+                </span>
+              </div>
             </div>
           );
         })}
@@ -121,7 +214,7 @@ function PatternCard({
 }: {
   p: Pattern;
   idx: number;
-  videoById: Map<string, Video>;
+  videoById: Map<string, Scored>;
   isWin: (id: string) => boolean;
   channelMax: number;
 }) {
@@ -185,6 +278,187 @@ function PatternCard({
           </>
         ) : null}
       </div>
+    </div>
+  );
+}
+
+/* ------------------------------------------------------------------ */
+/* Anatomy of the win — why the #1 pop-off won + a clone kit           */
+/* ------------------------------------------------------------------ */
+const POWER_WORDS = ['shocking', 'secret', 'truth', 'real reason', 'never', 'stop', 'best', 'worst',
+  'ultimate', 'changed', 'killed', 'nobody', 'everyone', 'finally', 'insane', 'crazy', 'mistake', 'proof'];
+
+function titleTags(title: string): string[] {
+  const t = title.toLowerCase();
+  const tags: string[] = [];
+  if (/\d/.test(title)) tags.push('number');
+  if (/\([^)]+\)/.test(title)) tags.push('parenthetical');
+  if (/\b(the real reason|what happened|why|how|this is)\b/.test(t)) tags.push('open loop');
+  if (POWER_WORDS.some((w) => t.includes(w))) tags.push('power word');
+  if (title.length <= 55) tags.push('tight (<55c)');
+  return tags.slice(0, 4);
+}
+
+function titleFormula(title: string): string {
+  return title.replace(/\d[\d,]*/g, '___').replace(/\(([^)]+)\)/g, '(___)').trim();
+}
+
+function durationVsUsualClient(durationSec: number, medianDurationSec: number): string {
+  if (!medianDurationSec || !durationSec) return 'unknown vs usual';
+  const pct = Math.round(((durationSec - medianDurationSec) / medianDurationSec) * 100);
+  if (pct === 0) return "about the channel's usual length";
+  return `${pct > 0 ? '+' : ''}${pct}% ${pct > 0 ? 'longer' : 'shorter'} than usual`;
+}
+
+// Local fallback so the panel is never empty when the `breakdown` function isn't deployed yet.
+// (No image vision here — that upgrade only arrives once the edge function is live.)
+function heuristicBreakdown(v: Scored, medianDurationSec: number, pattern?: Pattern): WinBreakdown {
+  const hookText = v.transcriptSnippet?.trim();
+  const firstLine = hookText ? hookText.split(/(?<=[.!?])\s/)[0] : '';
+  return {
+    why: pattern
+      ? `Pulls ${fmtMultiple(v.multiple)} the channel's daily pace — it executes the "${pattern.tag.toLowerCase()}" pattern: ${pattern.claim}`
+      : `Pulls ${fmtMultiple(v.multiple)} the channel's typical daily pace — a clear outlier vs its own baseline.`,
+    breakdown: {
+      thumbnail: {
+        verdict: 'Deploy the breakdown function to read the real thumbnail (contrast, face emotion, text size, curiosity gap).',
+        tags: [],
+      },
+      title: { verdict: `Title leans on: ${titleTags(v.title).join(', ') || 'plain phrasing'}.`, tags: titleTags(v.title) },
+      hook: {
+        verdict: firstLine ? `Opens with: "${firstLine}"` : 'Transcript unavailable for this video (the YouTube API exposes none).',
+        available: !!firstLine,
+      },
+      timing: { verdict: 'Trend/news timing needs a deploy to assess — treat as unknown for now.', confidence: 'low' },
+      format: {
+        verdict: `Runtime is ${durationVsUsualClient(v.durationSec, medianDurationSec)}.`,
+        durationVsUsual: durationVsUsualClient(v.durationSec, medianDurationSec),
+      },
+    },
+    clone: {
+      titleFormula: titleFormula(v.title),
+      thumbnail: 'Recreate a high-contrast frame with one clear focal subject and 2–3 words of bold text.',
+      hookTemplate: firstLine
+        ? 'Open mid-action like the winner — no greeting, state the promise, tease the payoff in the first two sentences.'
+        : 'Open with a bold claim or a "stay until ___" loop in the first 10 seconds — skip the greeting.',
+      angles: [],
+    },
+  };
+}
+
+function Dim({ label, verdict, tags, note }: { label: string; verdict: string; tags?: string[]; note?: string }) {
+  return (
+    <div className="rounded-xl border border-line bg-panel2/40 p-3">
+      <div className="flex items-center justify-between mb-1.5">
+        <span className="font-mono text-[10px] tracking-[0.18em] text-faint">{label}</span>
+        {note ? <span className="font-mono text-[9px] text-muted">{note}</span> : null}
+      </div>
+      <p className="text-[12.5px] leading-snug text-muted">{verdict}</p>
+      {tags && tags.length ? (
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {tags.map((t) => (
+            <span key={t} className="font-mono text-[9px] tracking-[0.08em] text-lime/90 border border-lime/30 rounded-full px-2 py-0.5">{t}</span>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function WinBreakdown({ video, channelTitle, medianDurationSec, pattern }: {
+  video: Scored;
+  channelTitle: string;
+  medianDurationSec: number;
+  pattern?: Pattern;
+}) {
+  const [open, setOpen] = useState(false);
+  const [data, setData] = useState<WinBreakdown | null>(null);
+  const [src, setSrc] = useState<'ai' | 'heuristic' | null>(null);
+  const [loading, setLoading] = useState(false);
+
+  async function toggle() {
+    if (open) { setOpen(false); return; }
+    setOpen(true);
+    if (data) return;
+    setLoading(true);
+    try {
+      setData(await breakdown(video, channelTitle, medianDurationSec, pattern));
+      setSrc('ai');
+    } catch {
+      setData(heuristicBreakdown(video, medianDurationSec, pattern)); // function not deployed -> local heuristic
+      setSrc('heuristic');
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  const thumbUrl = ytThumb(video.id);
+  return (
+    <div className="rounded-2xl border border-lime/30 bg-panel/60 backdrop-blur-sm overflow-hidden">
+      <div className="flex items-stretch gap-4 p-4">
+        <div className="relative w-40 sm:w-56 shrink-0 aspect-video rounded-xl overflow-hidden border border-line">
+          {thumbUrl ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img src={thumbUrl} alt={video.title} className="absolute inset-0 w-full h-full object-cover" />
+          ) : (
+            <div className="absolute inset-0 flex items-center justify-center" style={{ background: 'linear-gradient(135deg,#1b2a1a,#0c0e11)' }}>
+              <span className="font-mono text-[10px] text-lime/70">WIN</span>
+            </div>
+          )}
+          <span className="absolute top-1.5 left-1.5 font-mono text-[9px] text-ink bg-lime rounded-full px-1.5 py-0.5">{fmtMultiple(video.multiple)} pace</span>
+        </div>
+        <div className="min-w-0 flex flex-col justify-center">
+          <span className="font-mono text-[10px] tracking-[0.2em] text-lime">TOP POP-OFF · ANATOMY OF THE WIN</span>
+          <p className="mt-1.5 text-[15px] leading-snug text-text clamp-2" title={video.title}>{video.title}</p>
+          <span className="mt-1 font-mono text-[11px] text-faint">{fmtViews(video.views)} views · {fmtAge(video.ageDays)} old</span>
+          <button
+            onClick={toggle}
+            disabled={loading}
+            className="mt-3 self-start font-mono text-[11px] tracking-[0.1em] rounded-full px-3 py-1.5 bg-lime text-ink hover:opacity-90 transition disabled:opacity-70"
+            aria-expanded={open}
+          >
+            {loading ? 'breaking down…' : open ? 'hide breakdown' : 'break down this win ✦'}
+          </button>
+        </div>
+      </div>
+
+      {open && data ? (
+        <div className="border-t border-line p-4 reveal">
+          <p className="text-[14px] leading-snug text-text mb-3"><span className="text-lime">Why it won — </span>{data.why}</p>
+          <div className="grid sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
+            <Dim label="THUMBNAIL" verdict={data.breakdown.thumbnail.verdict} tags={data.breakdown.thumbnail.tags} note={src === 'ai' && thumbUrl ? 'from image' : undefined} />
+            <Dim label="TITLE" verdict={data.breakdown.title.verdict} tags={data.breakdown.title.tags} />
+            <Dim label="HOOK · FIRST 30s" verdict={data.breakdown.hook.verdict} note={data.breakdown.hook.available ? undefined : 'no transcript'} />
+            <Dim label="TIMING" verdict={data.breakdown.timing.verdict} note={`${data.breakdown.timing.confidence} confidence`} />
+            <Dim label="FORMAT" verdict={data.breakdown.format.verdict} note={data.breakdown.format.durationVsUsual} />
+          </div>
+
+          <div className="mt-4 rounded-xl border border-lime/25 bg-lime/5 p-3.5">
+            <div className="font-mono text-[10px] tracking-[0.2em] text-lime mb-2.5">CLONE THIS WIN</div>
+            <div className="space-y-2 text-[12.5px] leading-snug">
+              <p><span className="font-mono text-[10px] text-faint">TITLE FORMULA </span><span className="text-text">{data.clone.titleFormula}</span></p>
+              <p><span className="font-mono text-[10px] text-faint">THUMBNAIL </span><span className="text-muted">{data.clone.thumbnail}</span></p>
+              <p><span className="font-mono text-[10px] text-faint">HOOK TEMPLATE </span><span className="text-muted">{data.clone.hookTemplate}</span></p>
+              {data.clone.angles.length ? (
+                <div>
+                  <span className="font-mono text-[10px] text-faint">ANGLES</span>
+                  <ul className="mt-1 space-y-1">
+                    {data.clone.angles.map((a, i) => (
+                      <li key={i} className="text-muted flex gap-2"><span className="text-lime">→</span>{a}</li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+            </div>
+          </div>
+
+          {src === 'heuristic' ? (
+            <p className="mt-3 font-mono text-[10px] text-amber/80">
+              Heuristic preview — deploy the <span className="text-amber">breakdown</span> function for the vision-grounded thumbnail read + AI clone kit.
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 }
@@ -294,6 +568,7 @@ export default function Page() {
   const [genLoading, setGenLoading] = useState(false);
   const [error, setError] = useState<{ message: string; examples?: ExampleChannel[] } | null>(null);
   const [tab, setTab] = useState<Tab>('autopsy');
+  const [ladderSort, setLadderSort] = useState<LadderSort>('pace');
 
   async function runAnalyze(target?: string) {
     const channelUrl = (target ?? url).trim();
@@ -332,22 +607,23 @@ export default function Page() {
   const patterns = result?.autopsy.patterns ?? [];
   const videos = result?.videos ?? [];
 
-  // Shared winner/flop split: a video "wins" if its views are at/above the channel median.
-  const { videoById, isWin, channelMax } = useMemo(() => {
-    const map = new Map<string, Video>();
-    videos.forEach((v) => map.set(v.id, v));
-    const sorted = videos.map((v) => v.views).sort((a, b) => a - b);
-    const median = sorted.length ? sorted[Math.floor(sorted.length / 2)] : 0;
-    const max = Math.max(1, ...videos.map((v) => v.views));
+  // Shared, age-aware winner/flop split: rank + colour by daily pace vs the channel median,
+  // not by raw views (which just reward older videos).
+  const { byId, scored, isWin, isBreakout, topWin, channelMax, medianDurationSec } = useMemo(() => {
+    const s = scoreVideos(videos);
     return {
-      videoById: map,
-      channelMax: max,
-      isWin: (id: string) => {
-        const v = map.get(id);
-        return !!v && v.views >= median;
-      },
+      ...s,
+      scored: [...s.byId.values()],
+      channelMax: Math.max(1, ...videos.map((v) => v.views)),
+      medianDurationSec: median(videos.map((v) => v.durationSec).filter((d) => d > 0)),
     };
   }, [videos]);
+
+  // The pattern the top pop-off best demonstrates (cited as evidence), else the first pattern.
+  const topWinPattern = useMemo(
+    () => (topWin ? patterns.find((p) => p.evidenceVideoIds.includes(topWin.id)) ?? patterns[0] : undefined),
+    [patterns, topWin],
+  );
 
   const showResults = result && phase === 'done';
 
@@ -476,13 +752,24 @@ export default function Page() {
               <div className="pt-7 space-y-7">
                 {videos.length ? (
                   <div className="reveal">
-                    <PerformanceLadder videos={videos} isWin={isWin} />
+                    <PerformanceLadder scored={scored} sortBy={ladderSort} onSortChange={setLadderSort} isWin={isWin} isBreakout={isBreakout} />
+                  </div>
+                ) : null}
+
+                {topWin ? (
+                  <div className="reveal">
+                    <WinBreakdown
+                      video={topWin}
+                      channelTitle={result?.channel.title ?? ''}
+                      medianDurationSec={medianDurationSec}
+                      pattern={topWinPattern}
+                    />
                   </div>
                 ) : null}
 
                 <div className="grid md:grid-cols-2 xl:grid-cols-4 gap-4">
                   {patterns.map((p, i) => (
-                    <PatternCard key={p.id} p={p} idx={i} videoById={videoById} isWin={isWin} channelMax={channelMax} />
+                    <PatternCard key={p.id} p={p} idx={i} videoById={byId} isWin={isWin} channelMax={channelMax} />
                   ))}
                 </div>
 
