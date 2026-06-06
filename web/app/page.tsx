@@ -134,6 +134,10 @@ function PerformanceLadder({
   const ranked = [...scored].sort((a, b) => (sortBy === 'views' ? b.views - a.views : b.multiple - a.multiple));
   const maxViews = Math.max(1, ...ranked.map((v) => v.views));
   const maxMult = Math.max(0.001, ...ranked.map((v) => v.multiple));
+  // Color follows the metric being sorted: in views mode, above-median views = winner
+  // (so the top of the list isn't red); in pace mode, above-median pace = winner.
+  const medViews = median(ranked.map((v) => v.views)) || 1;
+  const colorWin = (v: Scored) => (sortBy === 'views' ? v.views >= medViews : isWin(v.id));
   return (
     <div className="rounded-2xl border border-line bg-panel/60 backdrop-blur-sm overflow-hidden">
       <div className="flex items-center justify-between px-5 py-3.5 border-b border-line gap-3">
@@ -161,7 +165,7 @@ function PerformanceLadder({
       </div>
       <div className="p-5 space-y-2.5">
         {ranked.map((v, i) => {
-          const win = isWin(v.id);
+          const win = colorWin(v);
           const breakout = isBreakout(v.id);
           const pct = sortBy === 'views' ? Math.max(2, (v.views / maxViews) * 100) : Math.max(2, (v.multiple / maxMult) * 100);
           return (
