@@ -20,10 +20,20 @@ export type Channel = {
   subscriberCount?: string;
   analyzed: number;
 };
+export type Video = {
+  id: string;
+  title: string;
+  views: number;
+  likes: number;
+  comments: number;
+  durationSec: number;
+  publishedAt: string;
+  transcriptSnippet?: string;
+};
 export type ExampleChannel = { handle: string; url: string; title: string; subscriberCount?: string };
 export type AnalyzeResult = {
   channel: Channel;
-  videos: any[];
+  videos: Video[];
   autopsy: Autopsy;
   source: 'live' | 'cached';
 };
