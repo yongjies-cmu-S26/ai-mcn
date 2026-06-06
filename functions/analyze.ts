@@ -22,8 +22,29 @@ function stripFence(s: string): string {
 }
 
 // --- entity helpers ---------------------------------------------------------
-// Video.toAnalysisSummary() — degrades gracefully when transcript is missing (A4)
-function toAnalysisSummary(v: any) {
+function median(nums: number[]): number {
+  if (!nums.length) return 0;
+  const s = [...nums].sort((a, b) => a - b);
+  const mid = Math.floor(s.length / 2);
+  return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
+}
+
+// Age-aware pace: views/day since publish, scored against the channel's median pace. Raw views
+// reward older videos, so the autopsy reasons on this multiple instead (a fresh breakout wins).
+function scorePace(videos: any[]): Map<string, { ageDays: number; vpd: number; multiple: number }> {
+  const now = Date.now();
+  const rows = videos.map((v) => {
+    const published = Date.parse(v.publishedAt);
+    const ageDays = Number.isFinite(published) ? Math.max(1, (now - published) / 86_400_000) : 1;
+    return { id: v.id, ageDays, vpd: (Number(v.views) || 0) / ageDays };
+  });
+  const medVpd = median(rows.map((r) => r.vpd)) || 1;
+  return new Map(rows.map((r) => [r.id, { ageDays: r.ageDays, vpd: r.vpd, multiple: r.vpd / medVpd }]));
+}
+
+// Video.toAnalysisSummary() — degrades gracefully when transcript is missing (A4).
+// Includes age-normalized pace so Claude separates winners by daily rate, not raw totals.
+function toAnalysisSummary(v: any, pace?: { ageDays: number; vpd: number; multiple: number }) {
   const hasTranscript = !!v.transcriptSnippet;
   return {
     id: v.id,
@@ -33,6 +54,9 @@ function toAnalysisSummary(v: any) {
     comments: v.comments,
     publishedAt: v.publishedAt,
     durationSec: v.durationSec,
+    ageDays: pace ? Math.round(pace.ageDays) : undefined,
+    viewsPerDay: pace ? Math.round(pace.vpd) : undefined,
+    paceMultiple: pace ? Number(pace.multiple.toFixed(2)) : undefined,
     hook: hasTranscript ? v.transcriptSnippet : '(transcript unavailable — metadata only)',
   };
 }
@@ -62,7 +86,10 @@ async function callAutopsy(summaries: any[], channelTitle: string, strict: boole
       : '') +
     AUTOPSY_SCHEMA;
   const user =
-    `Channel: ${channelTitle}\nHere are the videos (winners = high views, flops = low views). Find the patterns that separate them.\n\n` +
+    `Channel: ${channelTitle}\n` +
+    'Here are the videos. Rank winners vs flops by `paceMultiple` (views/day vs the channel median, ' +
+    'age-normalized) — NOT by raw view totals, since older videos accumulate more views just from age. ' +
+    'A high paceMultiple (>~2) is a winner; a low one (<~0.5) is a flop. Find the patterns that separate them.\n\n' +
     JSON.stringify(summaries);
 
   const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
@@ -241,7 +268,13 @@ export default async function (req: Request): Promise<Response> {
       );
     }
   }
-  const summaries = videos.map(toAnalysisSummary); // A4 degrade happens here
+  const pace = scorePace(videos); // age-normalized views/day, scored vs the channel median
+  const summaries = videos.map((v) => toAnalysisSummary(v, pace.get(v.id))); // A4 degrade happens here
+  // expose the same pace fields on the returned videos so the client can render server-consistent scores
+  videos = videos.map((v) => {
+    const p = pace.get(v.id);
+    return p ? { ...v, viewsPerDay: Math.round(p.vpd), paceMultiple: Number(p.multiple.toFixed(2)) } : v;
+  });
 
   // --- comparative autopsy via Claude, with A3 guardrail + A5 retry-once ---
   let patterns: any[] = [];
