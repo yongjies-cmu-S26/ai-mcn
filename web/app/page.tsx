@@ -277,7 +277,7 @@ function PatternCard({
         <span className="font-mono text-[11px] text-muted mb-1.5">{p.unit}</span>
       </div>
 
-      <p className="mt-3 text-[15px] leading-snug text-text clamp-2">{p.claim}</p>
+      <p className="mt-3 text-[15px] leading-snug text-text">{p.claim}</p>
 
       <div className="mt-auto pt-5">
         <div className="font-mono text-[10px] tracking-[0.18em] text-faint mb-2">Evidence</div>
