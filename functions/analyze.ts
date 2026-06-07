@@ -13,7 +13,13 @@ const json = (body: unknown, status = 200) =>
 
 const OPENROUTER_KEY = Deno.env.get('OPENROUTER_API_KEY');
 const AUTOPSY_MODEL = 'anthropic/claude-opus-4.8';
+const SCORES_MODEL = 'anthropic/claude-sonnet-4.6'; // cheaper/faster model for the per-video factor scoring
 const YT_KEY = Deno.env.get('YOUTUBE_API_KEY');
+
+// The shared viral factors + the default formula we ship ("what we think is best").
+const FACTORS = ['hook', 'retention', 'pacing', 'emotion', 'trendjacking', 'lengthfit', 'timing'] as const;
+type Factor = (typeof FACTORS)[number];
+const DEFAULT_FORMULA: Record<Factor, number> = { hook: 28, retention: 20, pacing: 12, emotion: 12, trendjacking: 14, lengthfit: 9, timing: 5 };
 
 // some models wrap JSON in ```json ... ``` fences despite response_format
 function stripFence(s: string): string {
@@ -74,8 +80,8 @@ function isQuantifiedAndComparative(p: any): boolean {
 }
 
 const AUTOPSY_SCHEMA = `Return ONLY valid JSON, no prose, of the form:
-{"patterns":[{"id":"01","tag":"TITLE|THUMBNAIL|HOOK|FORMAT|TIMING|PROMISE","claim":"<one quantified, COMPARATIVE sentence: what winners do that flops don't>","metric":"<e.g. +312% , 2.4x , +58%>","unit":"<what the metric measures, e.g. vs channel avg views>","dir":"up","detail":"<one supporting sentence naming specific winners vs flops>","evidenceVideoIds":["vid_xx","vid_yy"]}]}
-Rules: 3 to 4 patterns. EVERY claim MUST be (a) quantified with a number and (b) comparative (winners vs flops), and (c) cite 2+ evidence video ids that exist in the input. Never output generic advice like "post consistently" or "improve quality".`;
+{"patterns":[{"id":"01","tag":"HOOK|RETENTION|PACING|EMOTION|TRENDJACKING|LENGTHFIT|TIMING","claim":"<one quantified, COMPARATIVE sentence: what winners do that flops don't>","metric":"<e.g. +312% , 2.4x , +58%>","unit":"<what the metric measures, e.g. vs channel avg views>","dir":"up","detail":"<one supporting sentence naming specific winners vs flops>","evidenceVideoIds":["vid_xx","vid_yy"]}]}
+Rules: 3 to 4 patterns. Each pattern's "tag" MUST be the single viral factor it is about, from exactly this set: HOOK (first-3s open loop), RETENTION (holding the first 30s), PACING (density/cut rhythm), EMOTION (emotional charge/curiosity), TRENDJACKING (riding a current trend/format), LENGTHFIT (duration fits the format/payoff), TIMING (post-timing/recency). EVERY claim MUST be (a) quantified with a number and (b) comparative (winners vs flops), and (c) cite 2+ evidence video ids that exist in the input. Never output generic advice like "post consistently" or "improve quality".`;
 
 async function callAutopsy(summaries: any[], channelTitle: string, strict: boolean) {
   const sys =
@@ -125,6 +131,67 @@ async function callAutopsy(summaries: any[], channelTitle: string, strict: boole
     detail: p.detail ?? '',
     evidenceVideoIds: Array.isArray(p.evidenceVideoIds) ? p.evidenceVideoIds : [],
   }));
+}
+
+// --- per-video factor scoring -------------------------------------------------
+// Scores every video 0..100 on each viral factor so the client can show a profile and the user
+// can pick videos to clone (which re-derives the formula). Runs in parallel with the autopsy.
+const SCORES_SCHEMA = `Return ONLY valid JSON, no prose, of the form:
+{"scores":{"<videoId>":{"hook":0-100,"retention":0-100,"pacing":0-100,"emotion":0-100,"trendjacking":0-100,"lengthfit":0-100,"timing":0-100}}}
+Factors: hook=strength of the first-3s open loop; retention=how well it likely holds the first 30s; pacing=density/cut rhythm vs the channel's norm; emotion=emotional charge/curiosity; trendjacking=how well it rides a current trend/format/topic; lengthfit=how well the duration fits the format and payoff; timing=post-timing/recency fit. Score EVERY provided video id. A bigger paceMultiple should generally mean higher scores on the factors that video exemplifies.`;
+
+function clampScores(raw: any): Record<Factor, number> {
+  const s: Record<Factor, number> = { hook: 0, retention: 0, pacing: 0, emotion: 0, trendjacking: 0, lengthfit: 0, timing: 0 };
+  if (raw && typeof raw === 'object') for (const k of FACTORS) s[k] = Math.max(0, Math.min(100, Math.round(Number(raw[k] ?? 0))));
+  return s;
+}
+
+async function callFactorScores(summaries: any[], channelTitle: string): Promise<Record<string, Record<Factor, number>>> {
+  const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, 'Content-Type': 'application/json', 'X-Title': 'AI-MCN' },
+    body: JSON.stringify({
+      model: SCORES_MODEL,
+      messages: [
+        { role: 'system', content: 'You score YouTube videos on the factors that drive virality. ' + SCORES_SCHEMA },
+        { role: 'user', content: `Channel: ${channelTitle}\nVideos:\n${JSON.stringify(summaries)}` },
+      ],
+      response_format: { type: 'json_object' },
+      max_tokens: 1500,
+    }),
+  });
+  if (!res.ok) throw new Error(`OpenRouter ${res.status}: ${await res.text()}`);
+  const data = await res.json();
+  const parsed = JSON.parse(stripFence(data?.choices?.[0]?.message?.content ?? '{}'));
+  const raw = parsed?.scores ?? {};
+  const out: Record<string, Record<Factor, number>> = {};
+  for (const v of summaries) out[v.id] = clampScores(raw[v.id]);
+  return out;
+}
+
+// Heuristic factor scores from metadata alone — the server-side safety net so videos always
+// carry a profile even if the scoring model call fails (mirrors the client fallback).
+function heuristicFactorScores(v: any, pace?: { multiple: number }, medianDurationSec = 0): Record<Factor, number> {
+  const title: string = String(v.title ?? '');
+  const mult = pace?.multiple ?? 1;
+  const paceScore = Math.max(8, Math.min(100, Math.round(40 + Math.log2(Math.max(mult, 0.1)) * 22)));
+  const hasNumber = /\d/.test(title);
+  const hasBracket = /[\(\[]/.test(title);
+  const titleScore = Math.min(100, 45 + (hasNumber ? 25 : 0) + (hasBracket ? 18 : 0) + (title.length <= 55 ? 8 : 0));
+  const views = Number(v.views) || 0;
+  const engagement = views ? (Number(v.likes || 0) + Number(v.comments || 0)) / views : 0;
+  const emotionScore = Math.max(10, Math.min(100, Math.round(engagement * 1600 + (hasBracket ? 12 : 0))));
+  const dur = Number(v.durationSec) || 0;
+  const pacingScore = medianDurationSec && dur ? Math.max(20, Math.min(100, Math.round(100 - (Math.abs(dur - medianDurationSec) / medianDurationSec) * 60))) : 55;
+  return {
+    hook: paceScore,
+    retention: Math.round((paceScore + emotionScore) / 2),
+    pacing: pacingScore,
+    emotion: emotionScore,
+    trendjacking: Math.round((paceScore + titleScore) / 2),
+    lengthfit: pacingScore,
+    timing: Math.max(15, Math.min(90, paceScore - 10)),
+  };
 }
 
 // --- YouTubeGateway (live) ----------------------------------------------------
@@ -270,11 +337,25 @@ export default async function (req: Request): Promise<Response> {
   }
   const pace = scorePace(videos); // age-normalized views/day, scored vs the channel median
   const summaries = videos.map((v) => toAnalysisSummary(v, pace.get(v.id))); // A4 degrade happens here
+  const medianDurationSec = median(videos.map((v) => Number(v.durationSec) || 0).filter((d) => d > 0));
   // expose the same pace fields on the returned videos so the client can render server-consistent scores
   videos = videos.map((v) => {
     const p = pace.get(v.id);
     return p ? { ...v, viewsPerDay: Math.round(p.vpd), paceMultiple: Number(p.multiple.toFixed(2)) } : v;
   });
+
+  // Per-video factor scores, in parallel with the autopsy. Falls back to a metadata heuristic so
+  // every video always carries a profile (the client can pick videos to clone -> derive a formula).
+  const scoresPromise: Promise<Record<string, Record<Factor, number>>> = (async () => {
+    try {
+      if (!OPENROUTER_KEY) throw new Error('no key');
+      return await callFactorScores(summaries, channel.title);
+    } catch (_) {
+      const out: Record<string, Record<Factor, number>> = {};
+      for (const v of videos) out[v.id] = heuristicFactorScores(v, pace.get(v.id), medianDurationSec);
+      return out;
+    }
+  })();
 
   // --- comparative autopsy via Claude, with A3 guardrail + A5 retry-once ---
   let patterns: any[] = [];
@@ -309,12 +390,16 @@ export default async function (req: Request): Promise<Response> {
 
   const autopsy = { patterns };
 
+  // attach per-video factor scores (awaited here so it overlaps the autopsy latency above)
+  const scoresById = await scoresPromise;
+  videos = videos.map((v) => ({ ...v, scores: scoresById[v.id] }));
+
   // best-effort persist (never blocks the response)
   try {
     await client.database.from('analyses').insert([
-      { channel_url: channelUrl, source, channel, videos, autopsy },
+      { channel_url: channelUrl, source, channel, videos, autopsy, formula: DEFAULT_FORMULA, scores: scoresById },
     ]);
   } catch (_) { /* ignore */ }
 
-  return json({ channel, videos, autopsy, source });
+  return json({ channel, videos, autopsy, source, defaultFormula: DEFAULT_FORMULA });
 }
