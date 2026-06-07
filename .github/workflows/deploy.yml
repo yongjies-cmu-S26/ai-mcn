@@ -1,0 +1,36 @@
+name: Deploy to InsForge
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Authenticate InsForge CLI
+        run: npx @insforge/cli login --user-api-key "$INSFORGE_USER_API_KEY"
+        env:
+          INSFORGE_USER_API_KEY: ${{ secrets.INSFORGE_USER_API_KEY }}
+
+      - name: Link project
+        run: npx @insforge/cli link --project-id "$INSFORGE_PROJECT_ID"
+        env:
+          INSFORGE_PROJECT_ID: ${{ secrets.INSFORGE_PROJECT_ID }}
+
+      - name: Deploy frontend
+        run: npx @insforge/cli deployments deploy web/
+
+      - name: Deploy edge functions
+        run: |
+          for f in functions/*.ts; do
+            slug=$(basename "$f" .ts)
+            echo "Deploying function: $slug"
+            npx @insforge/cli functions deploy "$slug" --file "$f"
+          done
