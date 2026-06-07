@@ -1,19 +1,38 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   analyze,
   generate,
+  generateCorpus,
+  listCorpus,
+  saveFormula,
+  listFormulas,
+  listAccounts,
+  cloneAccount,
   visualize,
   breakdown,
   ApiError,
+  DEFAULT_FORMULA,
+  deriveFormula,
   type AnalyzeResult,
   type Pattern,
   type PlanRow,
   type Video,
   type WinBreakdown,
   type ExampleChannel,
+  type FactorWeights,
+  type CorpusVideo,
+  type Formula,
+  type Account,
 } from '@/lib/api';
+import {
+  FormulaTab,
+  LibraryTab,
+  EvolutionTab,
+  MatrixTab,
+  MiniProfile,
+} from './formula-ui';
 
 const EXAMPLE_FALLBACK: ExampleChannel[] = [
   { handle: '@PeakPerformer', url: 'https://youtube.com/@PeakPerformer', title: 'Peak Performer', subscriberCount: '1.21M' },
@@ -124,12 +143,16 @@ function PerformanceLadder({
   onSortChange,
   isWin,
   isBreakout,
+  picks,
+  onTogglePick,
 }: {
   scored: Scored[];
   sortBy: LadderSort;
   onSortChange: (s: LadderSort) => void;
   isWin: (id: string) => boolean;
   isBreakout: (id: string) => boolean;
+  picks: Set<string>;
+  onTogglePick: (id: string) => void;
 }) {
   const ranked = [...scored].sort((a, b) => (sortBy === 'views' ? b.views - a.views : b.multiple - a.multiple));
   const maxViews = Math.max(1, ...ranked.map((v) => v.views));
@@ -158,6 +181,7 @@ function PerformanceLadder({
             ))}
           </div>
           <div className="hidden sm:flex items-center gap-4 font-mono text-[10px] tracking-[0.12em]">
+            <span className="text-faint">tick to clone →</span>
             <span className="flex items-center gap-1.5 text-lime"><i className="w-2.5 h-2.5 rounded-full bg-lime" /> winners</span>
             <span className="flex items-center gap-1.5 text-coral"><i className="w-2.5 h-2.5 rounded-full bg-coral" /> flops</span>
           </div>
@@ -169,8 +193,19 @@ function PerformanceLadder({
           const breakout = isBreakout(v.id);
           const pct = sortBy === 'views' ? Math.max(2, (v.views / maxViews) * 100) : Math.max(2, (v.multiple / maxMult) * 100);
           return (
-            <div key={v.id} className="group grid grid-cols-[1fr] sm:grid-cols-[minmax(0,260px)_1fr_auto] items-center gap-x-4 gap-y-1">
+            <div key={v.id} className="group grid grid-cols-[1fr] sm:grid-cols-[minmax(0,260px)_1fr_auto_auto] items-center gap-x-4 gap-y-1">
               <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  onClick={() => onTogglePick(v.id)}
+                  aria-label={picks.has(v.id) ? 'Unclone' : 'Clone this video'}
+                  title={picks.has(v.id) ? 'Selected to clone — drives the formula' : 'Select to clone (re-derives the formula)'}
+                  className={
+                    'w-4 h-4 rounded-[5px] shrink-0 border transition flex items-center justify-center font-mono text-[9px] ' +
+                    (picks.has(v.id) ? 'bg-lime border-lime text-ink' : 'border-line text-transparent hover:border-lime/60')
+                  }
+                >
+                  ✓
+                </button>
                 <span className="font-mono text-[11px] text-faint w-5 shrink-0">{String(i + 1).padStart(2, '0')}</span>
                 <Thumb video={v} win={win} className="w-12 h-7 rounded-md shrink-0 hidden sm:block" />
                 <span className="truncate text-[13px] text-muted group-hover:text-text transition flex items-center gap-1.5" title={v.title}>
@@ -190,6 +225,7 @@ function PerformanceLadder({
                   }}
                 />
               </div>
+              <div className="hidden sm:block"><MiniProfile scores={v.scores} /></div>
               <div className="text-right leading-tight">
                 <span className={'font-mono text-[12px] tabular-nums block ' + (win ? 'text-lime' : 'text-coral')}>
                   {sortBy === 'pace' ? fmtMultiple(v.multiple) + ' pace' : fmtViews(v.views)}
@@ -506,7 +542,18 @@ function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
     >
       <div className="flex items-center justify-between px-3.5 pt-3.5">
         <span className="font-mono text-[11px] tracking-[0.18em] text-lime">{r.day}</span>
-        <span className="font-mono text-[10px] text-muted border border-line rounded-full px-2 py-0.5">{r.postTime}</span>
+        <div className="flex items-center gap-2">
+          {typeof r.predictedScore === 'number' ? (
+            <span
+              className="font-mono text-[10px] rounded-full px-2 py-0.5 border"
+              style={{ color: r.predictedScore >= 75 ? '#c8fa4b' : r.predictedScore >= 55 ? '#f5c451' : '#ff6b4a', borderColor: 'currentColor' }}
+              title="predicted viral score under your formula"
+            >
+              ⚡ {r.predictedScore}
+            </span>
+          ) : null}
+          <span className="font-mono text-[10px] text-muted border border-line rounded-full px-2 py-0.5">{r.postTime}</span>
+        </div>
       </div>
 
       {/* thumbnail tile — text concept by default; an AI mockup once 'visualize' is tapped */}
@@ -541,7 +588,7 @@ function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
 
         <div className="mt-auto pt-3 flex items-center justify-between gap-2">
           <span className="font-mono text-[10px] text-lime border border-lime/30 bg-lime/5 rounded-full px-2.5 py-0.5">
-            from P{r.basedOnPattern}
+            {r.basedOnPattern ? `from P${r.basedOnPattern}` : 'topic-driven'}
           </span>
           <button
             onClick={() => setOpen((o) => !o)}
@@ -562,7 +609,8 @@ function DayCard({ r, idx }: { r: PlanRow; idx: number }) {
 
 /* ------------------------------------------------------------------ */
 
-type Tab = 'autopsy' | 'plan';
+type Tab = 'autopsy' | 'formula' | 'plan' | 'library' | 'evolution' | 'matrix';
+type SortKey = 'views' | 'completion' | 'likeRate' | 'shares';
 
 export default function Page() {
   const [url, setUrl] = useState('youtube.com/@PeakPerformer');
@@ -574,6 +622,27 @@ export default function Page() {
   const [tab, setTab] = useState<Tab>('autopsy');
   const [ladderSort, setLadderSort] = useState<LadderSort>('pace');
 
+  // --- self-evolving formula state ---
+  const [picks, setPicks] = useState<Set<string>>(new Set()); // video ids selected to clone
+  const [formula, setFormula] = useState<FactorWeights>(DEFAULT_FORMULA);
+  const [topic, setTopic] = useState('');
+  const [savingFormula, setSavingFormula] = useState(false);
+  const [saveNote, setSaveNote] = useState<string | null>(null);
+
+  // --- library / evolution / matrix data (lazy-loaded on first tab open) ---
+  const [corpus, setCorpus] = useState<CorpusVideo[] | null>(null);
+  const [corpusLoading, setCorpusLoading] = useState(false);
+  const [libNiche, setLibNiche] = useState('all');
+  const [libQ, setLibQ] = useState('');
+  const [libSort, setLibSort] = useState<SortKey>('views');
+  const [formulas, setFormulas] = useState<Formula[] | null>(null);
+  const [formulasLoading, setFormulasLoading] = useState(false);
+  const [accounts, setAccounts] = useState<Account[] | null>(null);
+  const [accountsLoading, setAccountsLoading] = useState(false);
+  const [cloning, setCloning] = useState(false);
+
+  const defaultFormula = result?.defaultFormula ?? DEFAULT_FORMULA;
+
   async function runAnalyze(target?: string) {
     const channelUrl = (target ?? url).trim();
     if (!channelUrl) return;
@@ -581,11 +650,13 @@ export default function Page() {
     setError(null);
     setPlan(null);
     setResult(null);
+    setPicks(new Set());
     setTab('autopsy');
     setPhase('analyzing');
     try {
       const r = await analyze(channelUrl);
       setResult(r);
+      setFormula(r.defaultFormula ?? DEFAULT_FORMULA);
       setPhase('done');
     } catch (e) {
       const err = e as ApiError;
@@ -594,11 +665,35 @@ export default function Page() {
     }
   }
 
+  // Selecting videos to clone re-derives the formula from their factor profiles (blended with
+  // the channel's default), exactly the "the formula learns from what you pick" loop.
+  function togglePick(id: string) {
+    setPicks((prev) => {
+      const next = new Set(prev);
+      next.has(id) ? next.delete(id) : next.add(id);
+      const selectedScores = (result?.videos ?? [])
+        .filter((v) => next.has(v.id) && v.scores)
+        .map((v) => v.scores!);
+      setFormula(selectedScores.length ? deriveFormula(selectedScores, defaultFormula) : defaultFormula);
+      return next;
+    });
+  }
+
+  function resetFormula() {
+    setPicks(new Set());
+    setFormula(defaultFormula);
+  }
+
   async function runGenerate() {
-    if (!result) return;
     setGenLoading(true);
+    setError(null);
     try {
-      const rows = await generate(result.autopsy);
+      const rows = await generate({
+        formula,
+        topic: topic.trim() || undefined,
+        autopsy: result?.autopsy,
+        corpus: corpus ?? undefined,
+      });
       setPlan(rows);
       setTab('plan');
     } catch (e) {
@@ -607,6 +702,103 @@ export default function Page() {
       setGenLoading(false);
     }
   }
+
+  async function onSaveFormula(label: string, note: string) {
+    setSavingFormula(true);
+    setSaveNote(null);
+    try {
+      const saved = await saveFormula({
+        label,
+        weights: formula,
+        derivedFrom: picks.size ? 'selection' : 'default',
+        sourceVideoIds: [...picks],
+        channelUrl: result?.channel.url,
+        note,
+      });
+      setSaveNote(`saved "${saved.label}" — see Evolution`);
+      setFormulas((prev) => (prev ? [saved, ...prev] : [saved]));
+    } catch (e) {
+      setSaveNote((e as Error).message);
+    } finally {
+      setSavingFormula(false);
+    }
+  }
+
+  async function loadCorpus() {
+    setCorpusLoading(true);
+    try {
+      setCorpus(await listCorpus({ niche: libNiche, q: libQ, sort: libSort }));
+    } catch {
+      setCorpus([]);
+    } finally {
+      setCorpusLoading(false);
+    }
+  }
+
+  // filter + sort the loaded corpus instantly client-side (server `loadCorpus` is only for refresh)
+  const visibleCorpus = useMemo(() => {
+    let rows = corpus ?? [];
+    if (libNiche !== 'all') rows = rows.filter((v) => v.niche === libNiche);
+    const needle = libQ.trim().toLowerCase();
+    if (needle) rows = rows.filter((v) => (v.title + ' ' + v.formatTag + ' ' + v.niche).toLowerCase().includes(needle));
+    return [...rows].sort((a, b) => (b[libSort] ?? 0) - (a[libSort] ?? 0));
+  }, [corpus, libNiche, libQ, libSort]);
+
+  async function genTopicCorpus() {
+    if (!topic.trim()) return;
+    setCorpusLoading(true);
+    try {
+      const gen = await generateCorpus(topic.trim(), formula, libNiche !== 'all' ? libNiche : undefined);
+      setCorpus((prev) => [...gen, ...(prev ?? [])]);
+    } catch (e) {
+      setError({ message: (e as Error).message });
+    } finally {
+      setCorpusLoading(false);
+    }
+  }
+
+  async function loadFormulas() {
+    setFormulasLoading(true);
+    try {
+      setFormulas(await listFormulas());
+    } catch {
+      setFormulas([]);
+    } finally {
+      setFormulasLoading(false);
+    }
+  }
+
+  async function loadAccounts() {
+    setAccountsLoading(true);
+    try {
+      setAccounts(await listAccounts());
+    } catch {
+      setAccounts([]);
+    } finally {
+      setAccountsLoading(false);
+    }
+  }
+
+  async function onClone(parentId: string) {
+    setCloning(true);
+    try {
+      const handle = `@clone-${Math.random().toString(36).slice(2, 6)}`;
+      await cloneAccount({ parentId, formulaId: '', angle: 'spun from the winning formula', handle });
+      await loadAccounts();
+    } catch (e) {
+      setError({ message: (e as Error).message });
+    } finally {
+      setCloning(false);
+    }
+  }
+
+  // Lazy-load each data tab the first time it's opened.
+  useEffect(() => {
+    if (tab === 'library' && corpus === null && !corpusLoading) loadCorpus();
+    if (tab === 'evolution' && formulas === null && !formulasLoading) loadFormulas();
+    if (tab === 'matrix' && accounts === null && !accountsLoading) loadAccounts();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const patterns = result?.autopsy.patterns ?? [];
   const videos = result?.videos ?? [];
@@ -746,17 +938,29 @@ export default function Page() {
             </div>
 
             {/* tab bar */}
-            <nav className="mt-5 flex items-center gap-1 border-b border-line">
+            <nav className="mt-5 flex items-center gap-1 border-b border-line overflow-x-auto">
               <TabButton active={tab === 'autopsy'} onClick={() => setTab('autopsy')} label="Autopsy" hint={`${patterns.length} patterns`} />
+              <TabButton active={tab === 'formula'} onClick={() => setTab('formula')} label="Formula" hint={picks.size ? `${picks.size} cloned` : 'default'} />
               <TabButton active={tab === 'plan'} onClick={() => setTab('plan')} label="Next Week" hint={plan ? '7 days' : 'generate'} />
+              <TabButton active={tab === 'library'} onClick={() => setTab('library')} label="Library" hint="shared corpus" />
+              <TabButton active={tab === 'evolution'} onClick={() => setTab('evolution')} label="Evolution" hint="versions" />
+              <TabButton active={tab === 'matrix'} onClick={() => setTab('matrix')} label="Matrix" hint="accounts" />
             </nav>
 
             {/* tab: autopsy */}
             {tab === 'autopsy' ? (
               <div className="pt-7 space-y-7">
                 {videos.length ? (
-                  <div className="reveal">
-                    <PerformanceLadder scored={scored} sortBy={ladderSort} onSortChange={setLadderSort} isWin={isWin} isBreakout={isBreakout} />
+                  <div className="reveal space-y-3">
+                    <PerformanceLadder scored={scored} sortBy={ladderSort} onSortChange={setLadderSort} isWin={isWin} isBreakout={isBreakout} picks={picks} onTogglePick={togglePick} />
+                    {picks.size ? (
+                      <div className="flex items-center justify-between rounded-xl border border-lime/30 bg-lime/5 px-4 py-3 reveal">
+                        <span className="font-mono text-[12px] text-lime">{picks.size} video{picks.size === 1 ? '' : 's'} cloned → formula re-derived</span>
+                        <button onClick={() => setTab('formula')} className="font-mono text-[11px] text-ink bg-lime rounded-full px-3 py-1.5 hover:brightness-95 transition">
+                          see the new formula →
+                        </button>
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
 
@@ -792,9 +996,48 @@ export default function Page() {
               </div>
             ) : null}
 
+            {/* tab: formula */}
+            {tab === 'formula' ? (
+              <FormulaTab
+                formula={formula}
+                defaultFormula={defaultFormula}
+                pickedCount={picks.size}
+                onReset={resetFormula}
+                onSave={onSaveFormula}
+                saving={savingFormula}
+                savedNote={saveNote}
+              />
+            ) : null}
+
             {/* tab: next week */}
             {tab === 'plan' ? (
-              <div className="pt-7">
+              <div className="pt-7 space-y-6">
+                {/* topic + formula control strip — every row is engineered against THIS formula */}
+                <div className="rounded-2xl border border-line bg-panel/60 p-5 flex flex-col lg:flex-row lg:items-center gap-4">
+                  <div className="flex-1">
+                    <p className="font-mono text-[10px] tracking-[0.2em] text-faint mb-2">TOPIC (optional)</p>
+                    <input
+                      value={topic}
+                      onChange={(e) => setTopic(e.target.value)}
+                      placeholder="e.g. a mobile tech intro video"
+                      className="w-full bg-transparent border border-line rounded-lg px-3 py-2.5 font-mono text-[13px] text-text placeholder:text-faint outline-none focus:border-lime/50"
+                    />
+                  </div>
+                  <div className="lg:w-64">
+                    <p className="font-mono text-[10px] tracking-[0.2em] text-faint mb-2">USING FORMULA</p>
+                    <button onClick={() => setTab('formula')} className="w-full text-left font-mono text-[12px] text-lime border border-lime/30 bg-lime/5 rounded-lg px-3 py-2.5 hover:bg-lime/10 transition">
+                      {picks.size ? `re-derived · ${picks.size} cloned` : 'default formula'} — edit →
+                    </button>
+                  </div>
+                  <button
+                    onClick={runGenerate}
+                    disabled={genLoading}
+                    className="glow rounded-xl bg-lime text-ink font-semibold text-sm px-7 py-3 hover:brightness-95 transition disabled:opacity-60 lg:self-end"
+                  >
+                    {genLoading ? 'Engineering…' : plan ? 'Regenerate →' : 'Generate next week →'}
+                  </button>
+                </div>
+
                 {plan ? (
                   <div className="grid sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
                     {plan.map((r, i) => (
@@ -802,22 +1045,56 @@ export default function Page() {
                     ))}
                   </div>
                 ) : (
-                  /* empty state — like the reference's "appears here" panel */
-                  <div className="rounded-2xl border border-line bg-panel/40 py-20 px-6 text-center">
+                  <div className="rounded-2xl border border-line bg-panel/40 py-16 px-6 text-center">
                     <p className="font-display text-2xl text-text">Your next week, engineered</p>
                     <p className="mt-2 text-[14px] text-muted max-w-md mx-auto">
-                      Generate a 7-day plan where every day is a hook, thumbnail, and outline built from the patterns above.
+                      Pick a topic (or leave blank to use the channel autopsy), then generate a 7-day plan where each idea is engineered to score high on your chosen formula.
                     </p>
-                    <button
-                      onClick={runGenerate}
-                      disabled={genLoading}
-                      className="glow rounded-xl bg-lime text-ink font-semibold text-sm px-8 py-3.5 mt-6 hover:brightness-95 transition disabled:opacity-60"
-                    >
-                      {genLoading ? 'Engineering next week…' : 'Generate next week →'}
-                    </button>
                   </div>
                 )}
               </div>
+            ) : null}
+
+            {/* tab: library — shared viral-video corpus */}
+            {tab === 'library' ? (
+              <div className="pt-7 space-y-4">
+                {topic.trim() ? (
+                  <div className="flex items-center justify-between rounded-xl border border-lime/30 bg-lime/5 px-4 py-3">
+                    <span className="font-mono text-[12px] text-lime">Generate a corpus for &quot;{topic.trim()}&quot; with your formula</span>
+                    <button onClick={genTopicCorpus} disabled={corpusLoading} className="font-mono text-[11px] text-ink bg-lime rounded-full px-3 py-1.5 hover:brightness-95 transition disabled:opacity-60">
+                      {corpusLoading ? 'generating…' : '+ generate corpus'}
+                    </button>
+                  </div>
+                ) : (
+                  <p className="font-mono text-[11px] text-faint">Tip: set a topic on the Next Week tab to generate a tailored corpus into this shared library.</p>
+                )}
+                <LibraryTab
+                  videos={visibleCorpus}
+                  loading={corpusLoading && !corpus}
+                  niche={libNiche}
+                  q={libQ}
+                  sort={libSort}
+                  niches={[...new Set((corpus ?? []).map((v) => v.niche))].sort()}
+                  onNiche={(n) => { setLibNiche(n); }}
+                  onQ={(q) => setLibQ(q)}
+                  onSort={(s) => setLibSort(s)}
+                />
+                <div className="flex justify-center">
+                  <button onClick={loadCorpus} disabled={corpusLoading} className="font-mono text-[11px] text-muted border border-line rounded-full px-4 py-2 hover:text-lime transition disabled:opacity-60">
+                    {corpusLoading ? 'refreshing…' : 'refresh from server'}
+                  </button>
+                </div>
+              </div>
+            ) : null}
+
+            {/* tab: evolution — saved formula versions */}
+            {tab === 'evolution' ? (
+              <EvolutionTab formulas={formulas ?? []} defaultFormula={defaultFormula} loading={formulasLoading && !formulas} />
+            ) : null}
+
+            {/* tab: matrix — original + cloned accounts */}
+            {tab === 'matrix' ? (
+              <MatrixTab accounts={accounts ?? []} loading={accountsLoading && !accounts} onClone={onClone} cloning={cloning} />
             ) : null}
           </>
         ) : null}
