@@ -625,6 +625,8 @@ export default function Page() {
   // --- self-evolving formula state ---
   const [picks, setPicks] = useState<Set<string>>(new Set()); // video ids selected to clone
   const [formula, setFormula] = useState<FactorWeights>(DEFAULT_FORMULA);
+  // when a saved formula version is the active one (drives Next Week); null = the picks-derived/default formula
+  const [activeFormulaId, setActiveFormulaId] = useState<string | null>(null);
   const [topic, setTopic] = useState('');
   const [savingFormula, setSavingFormula] = useState(false);
   const [saveNote, setSaveNote] = useState<string | null>(null);
@@ -665,16 +667,23 @@ export default function Page() {
     }
   }
 
+  // Derive the formula from a set of picked video ids (blended with the channel default).
+  function formulaFromPicks(ids: Set<string>): FactorWeights {
+    const selectedScores = (result?.videos ?? [])
+      .filter((v) => ids.has(v.id) && v.scores)
+      .map((v) => v.scores!);
+    return selectedScores.length ? deriveFormula(selectedScores, defaultFormula) : defaultFormula;
+  }
+
   // Selecting videos to clone re-derives the formula from their factor profiles (blended with
-  // the channel's default), exactly the "the formula learns from what you pick" loop.
+  // the channel's default), exactly the "the formula learns from what you pick" loop. Picking
+  // always leaves the picks-derived formula active (clears any applied saved version).
   function togglePick(id: string) {
     setPicks((prev) => {
       const next = new Set(prev);
       next.has(id) ? next.delete(id) : next.add(id);
-      const selectedScores = (result?.videos ?? [])
-        .filter((v) => next.has(v.id) && v.scores)
-        .map((v) => v.scores!);
-      setFormula(selectedScores.length ? deriveFormula(selectedScores, defaultFormula) : defaultFormula);
+      setFormula(formulaFromPicks(next));
+      setActiveFormulaId(null);
       return next;
     });
   }
@@ -682,6 +691,24 @@ export default function Page() {
   function resetFormula() {
     setPicks(new Set());
     setFormula(defaultFormula);
+    setActiveFormulaId(null);
+  }
+
+  // Make a saved version the active formula (Next Week generates against it).
+  function applySavedFormula(f: Formula) {
+    setFormula(f.weights);
+    setActiveFormulaId(f.id);
+  }
+
+  // Next Week formula picker: '__current__' = the picks-derived/default formula, else a saved id.
+  function selectFormula(id: string) {
+    if (id === '__current__') {
+      setActiveFormulaId(null);
+      setFormula(formulaFromPicks(picks));
+      return;
+    }
+    const f = (formulas ?? []).find((x) => x.id === id);
+    if (f) applySavedFormula(f);
   }
 
   async function runGenerate() {
@@ -715,8 +742,9 @@ export default function Page() {
         channelUrl: result?.channel.url,
         note,
       });
-      setSaveNote(`saved "${saved.label}" — see Evolution`);
+      setSaveNote(`saved "${saved.label}" — now your active formula`);
       setFormulas((prev) => (prev ? [saved, ...prev] : [saved]));
+      setActiveFormulaId(saved.id);
     } catch (e) {
       setSaveNote((e as Error).message);
     } finally {
@@ -795,7 +823,7 @@ export default function Page() {
   // Lazy-load each data tab the first time it's opened.
   useEffect(() => {
     if (tab === 'library' && corpus === null && !corpusLoading) loadCorpus();
-    if (tab === 'evolution' && formulas === null && !formulasLoading) loadFormulas();
+    if ((tab === 'evolution' || tab === 'formula' || tab === 'plan') && formulas === null && !formulasLoading) loadFormulas();
     if (tab === 'matrix' && accounts === null && !accountsLoading) loadAccounts();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tab]);
@@ -1006,6 +1034,10 @@ export default function Page() {
                 onSave={onSaveFormula}
                 saving={savingFormula}
                 savedNote={saveNote}
+                saved={formulas ?? []}
+                savedLoading={formulasLoading && formulas === null}
+                activeFormulaId={activeFormulaId}
+                onApplySaved={applySavedFormula}
               />
             ) : null}
 
@@ -1023,10 +1055,20 @@ export default function Page() {
                       className="w-full bg-transparent border border-line rounded-lg px-3 py-2.5 font-mono text-[13px] text-text placeholder:text-faint outline-none focus:border-lime/50"
                     />
                   </div>
-                  <div className="lg:w-64">
+                  <div className="lg:w-72">
                     <p className="font-mono text-[10px] tracking-[0.2em] text-faint mb-2">USING FORMULA</p>
-                    <button onClick={() => setTab('formula')} className="w-full text-left font-mono text-[12px] text-lime border border-lime/30 bg-lime/5 rounded-lg px-3 py-2.5 hover:bg-lime/10 transition">
-                      {picks.size ? `re-derived · ${picks.size} cloned` : 'default formula'} — edit →
+                    <select
+                      value={activeFormulaId ?? '__current__'}
+                      onChange={(e) => selectFormula(e.target.value)}
+                      className="w-full bg-panel border border-lime/30 text-lime rounded-lg px-3 py-2.5 font-mono text-[12px] outline-none focus:border-lime/60 cursor-pointer"
+                    >
+                      <option value="__current__">{picks.size ? `current · ${picks.size} cloned` : 'default formula'}</option>
+                      {(formulas ?? []).map((f) => (
+                        <option key={f.id} value={f.id}>{f.label}</option>
+                      ))}
+                    </select>
+                    <button onClick={() => setTab('formula')} className="mt-1.5 font-mono text-[10px] text-muted hover:text-lime transition">
+                      edit / save versions →
                     </button>
                   </div>
                   <button

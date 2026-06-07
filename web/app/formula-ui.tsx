@@ -23,6 +23,20 @@ function fmtViews(n: number): string {
   return String(n);
 }
 
+function fmtDuration(sec?: number): string {
+  if (sec == null) return '—';
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
+}
+
+function fmtDate(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+}
+
 // lime (high) -> amber (mid) -> coral (low), used everywhere a 0..100 score is shown
 export function scoreColor(s: number): string {
   if (s >= 75) return '#c8fa4b';
@@ -157,6 +171,10 @@ export function FormulaTab({
   onSave,
   saving,
   savedNote,
+  saved = [],
+  savedLoading = false,
+  activeFormulaId = null,
+  onApplySaved,
 }: {
   formula: FactorWeights;
   defaultFormula: FactorWeights;
@@ -165,6 +183,10 @@ export function FormulaTab({
   onSave: (label: string, note: string) => void;
   saving: boolean;
   savedNote?: string | null;
+  saved?: Formula[];
+  savedLoading?: boolean;
+  activeFormulaId?: string | null;
+  onApplySaved?: (f: Formula) => void;
 }) {
   const [label, setLabel] = useState('');
   const isDefault = FACTORS.every((f) => Math.round(formula[f]) === Math.round(defaultFormula[f]));
@@ -178,13 +200,18 @@ export function FormulaTab({
   }, [formula, defaultFormula]);
 
   return (
-    <div className="pt-7 grid lg:grid-cols-[1fr_360px] gap-7">
+    <div className="pt-7 space-y-7">
+    <div className="grid lg:grid-cols-[1fr_360px] gap-7">
       <div className="rounded-2xl border border-line bg-panel/60 p-6">
         <div className="flex items-center justify-between mb-5">
           <div>
             <p className="font-mono text-[11px] tracking-[0.2em] text-faint">CURRENT FORMULA</p>
             <p className="mt-1 text-[13px] text-muted">
-              {isDefault ? 'The default we recommend.' : `Re-derived from ${pickedCount} cloned video${pickedCount === 1 ? '' : 's'} · ${diffNote}`}
+              {isDefault
+                ? 'The default we recommend.'
+                : activeFormulaId
+                ? `Active saved version · ${diffNote}`
+                : `Re-derived from ${pickedCount} cloned video${pickedCount === 1 ? '' : 's'} · ${diffNote}`}
             </p>
           </div>
           {!isDefault ? (
@@ -222,12 +249,62 @@ export function FormulaTab({
         </div>
       </div>
     </div>
+
+      {/* Saved formula versions — pick one to make it the active formula (used by Next Week). */}
+      <div className="rounded-2xl border border-line bg-panel/60 p-6">
+        <p className="font-mono text-[11px] tracking-[0.2em] text-faint mb-1">SAVED FORMULAS</p>
+        <p className="text-[12px] text-muted mb-4">Apply one to make it your active formula — Next Week generates against it.</p>
+        {savedLoading ? (
+          <p className="font-mono text-[12px] text-muted">loading saved formulas…</p>
+        ) : !saved.length ? (
+          <p className="font-mono text-[12px] text-muted">No saved versions yet. Clone winners on Autopsy, then save the re-derived formula above.</p>
+        ) : (
+          <div className="space-y-2">
+            {saved.map((f) => {
+              const active = activeFormulaId === f.id;
+              const top = [...FACTORS].sort((a, b) => (f.weights[b] ?? 0) - (f.weights[a] ?? 0)).slice(0, 3);
+              return (
+                <div key={f.id} className={'flex items-center gap-3 rounded-xl border px-4 py-3 transition ' + (active ? 'border-lime/60 bg-lime/5' : 'border-line bg-panel/40')}>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[14px] text-text truncate">{f.label}</span>
+                      {active ? <span className="font-mono text-[9px] text-ink bg-lime rounded-full px-2 py-0.5">active</span> : null}
+                      <span className="font-mono text-[10px] text-faint ml-auto whitespace-nowrap">{String(f.createdAt).slice(0, 10)}</span>
+                    </div>
+                    <span className="font-mono text-[10px] text-muted truncate block">
+                      {top.map((t) => `${FACTOR_LABELS[t]} ${Math.round(f.weights[t] ?? 0)}%`).join(' · ')}
+                    </span>
+                  </div>
+                  <button
+                    onClick={() => onApplySaved?.(f)}
+                    disabled={active}
+                    className={'font-mono text-[11px] rounded-full px-3 py-1.5 border transition whitespace-nowrap ' + (active ? 'border-line text-faint' : 'border-lime/30 text-lime bg-lime/5 hover:bg-lime/10')}
+                  >
+                    {active ? 'in use' : 'use this →'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    </div>
   );
 }
 
 /* ------------------------------------------------------------------ */
 /* Library tab — shared viral-video corpus                             */
 /* ------------------------------------------------------------------ */
+/* One performance stat (big value + small label), OPC-style. */
+function CorpusStat({ value, label, hi }: { value: string; label: string; hi?: boolean }) {
+  return (
+    <div className="leading-tight">
+      <div className={'font-mono text-[15px] tabular-nums ' + (hi ? 'text-lime' : 'text-text')}>{value}</div>
+      <div className="font-mono text-[9px] tracking-[0.1em] text-faint">{label}</div>
+    </div>
+  );
+}
+
 export function LibraryTab({
   videos,
   loading,
@@ -286,17 +363,27 @@ export function LibraryTab({
             <div key={v.id} className="card-hover rounded-2xl border border-line bg-panel p-4 flex flex-col">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-[10px] tracking-[0.12em] text-ink bg-lime rounded-full px-2 py-0.5">{v.formatTag}</span>
-                {v.source === 'generated' ? <span className="font-mono text-[9px] text-amber border border-amber/30 rounded-full px-2 py-0.5">generated</span> : null}
-              </div>
-              <p className="mt-3 font-display text-[16px] leading-tight text-text clamp-2 flex-1">{v.title}</p>
-              <div className="mt-3 flex items-center justify-between">
-                <MiniProfile scores={v.scores} />
-                <div className="text-right font-mono text-[10px] text-muted leading-tight">
-                  {v.views != null ? <div className="text-lime text-[12px]">{fmtViews(v.views)} views</div> : null}
-                  {v.completion != null ? <div>{Math.round(v.completion * 100)}% watched</div> : null}
-                  <div className="text-faint">{v.niche}</div>
+                <div className="flex items-center gap-2">
+                  {v.source === 'generated' ? <span className="font-mono text-[9px] text-amber border border-amber/30 rounded-full px-2 py-0.5">generated</span> : null}
+                  <span className="font-mono text-[9px] text-faint">{v.niche}</span>
                 </div>
               </div>
+              <p className="mt-3 font-display text-[16px] leading-tight text-text clamp-2 flex-1">{v.title}</p>
+              {/* OPC-style performance stat row */}
+              <div className="mt-4 grid grid-cols-3 gap-y-3 gap-x-2">
+                <CorpusStat value={v.views != null ? fmtViews(v.views) : '—'} label="views" hi />
+                <CorpusStat value={v.completion != null ? Math.round(v.completion * 100) + '%' : '—'} label="completion" />
+                <CorpusStat value={v.likeRate != null ? (v.likeRate * 100).toFixed(1) + '%' : '—'} label="like/view" />
+                <CorpusStat value={v.shares != null ? fmtViews(v.shares) : '—'} label="shares" />
+                <CorpusStat value={v.comments != null ? fmtViews(v.comments) : '—'} label="comments" />
+                <CorpusStat value={fmtDuration(v.durationSec)} label={fmtDate(v.publishedAt) || 'length'} />
+              </div>
+              {v.scores ? (
+                <div className="mt-3 pt-3 border-t border-line/60 flex items-center justify-between">
+                  <MiniProfile scores={v.scores} />
+                  <span className="font-mono text-[9px] tracking-[0.12em] text-faint">factor profile</span>
+                </div>
+              ) : null}
             </div>
           ))}
           {!videos.length ? (
