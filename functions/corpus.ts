@@ -15,9 +15,9 @@ const json = (body: unknown, status = 200) =>
 const OPENROUTER_KEY = Deno.env.get('OPENROUTER_API_KEY');
 const MODEL = 'anthropic/claude-sonnet-4.6';
 
-const FACTORS = ['hook', 'retention', 'title', 'thumbnail', 'emotion', 'pacing', 'timing'] as const;
+const FACTORS = ['hook', 'retention', 'pacing', 'emotion', 'trendjacking', 'lengthfit', 'timing'] as const;
 type Factor = (typeof FACTORS)[number];
-const DEFAULT_FORMULA: Record<Factor, number> = { hook: 30, retention: 20, title: 16, thumbnail: 12, emotion: 10, pacing: 7, timing: 5 };
+const DEFAULT_FORMULA: Record<Factor, number> = { hook: 28, retention: 20, pacing: 12, emotion: 12, trendjacking: 14, lengthfit: 9, timing: 5 };
 
 function stripFence(s: string): string {
   const m = s.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -31,7 +31,7 @@ function normFormula(raw: any): Record<Factor, number> {
   return f;
 }
 function clampScores(raw: any): Record<Factor, number> {
-  const s: Record<Factor, number> = { hook: 0, retention: 0, title: 0, thumbnail: 0, emotion: 0, pacing: 0, timing: 0 };
+  const s: Record<Factor, number> = { hook: 0, retention: 0, pacing: 0, emotion: 0, trendjacking: 0, lengthfit: 0, timing: 0 };
   if (raw && typeof raw === 'object') for (const k of FACTORS) s[k] = Math.max(0, Math.min(100, Math.round(Number(raw[k] ?? 0))));
   return s;
 }
@@ -49,7 +49,7 @@ const SCHEMA = `Return ONLY valid JSON, no prose:
   "title":"<scroll-stopping video title about the topic>",
   "formatTag":"<one of: POV | stat-drop | before/after | story | listicle | question hook | strong-conflict opener>",
   "durationSec":<int>,
-  "scores":{"hook":0-100,"retention":0-100,"title":0-100,"thumbnail":0-100,"emotion":0-100,"pacing":0-100,"timing":0-100}
+  "scores":{"hook":0-100,"retention":0-100,"pacing":0-100,"emotion":0-100,"trendjacking":0-100,"lengthfit":0-100,"timing":0-100}
 }]}
 Rules: exactly 8 videos, all about the given topic, all distinct angles/formats. "scores" is the honest predicted factor profile. Engineer titles + formats to score HIGH on the formula's heavily-weighted factors.`;
 

@@ -16,9 +16,9 @@ const OPENROUTER_KEY = Deno.env.get('OPENROUTER_API_KEY');
 const PLAN_MODEL = 'anthropic/claude-sonnet-4.6';
 const DAYS = ['MON', 'TUE', 'WED', 'THU', 'FRI', 'SAT', 'SUN'];
 
-const FACTORS = ['hook', 'retention', 'title', 'thumbnail', 'emotion', 'pacing', 'timing'] as const;
+const FACTORS = ['hook', 'retention', 'pacing', 'emotion', 'trendjacking', 'lengthfit', 'timing'] as const;
 type Factor = (typeof FACTORS)[number];
-const DEFAULT_FORMULA: Record<Factor, number> = { hook: 30, retention: 20, title: 16, thumbnail: 12, emotion: 10, pacing: 7, timing: 5 };
+const DEFAULT_FORMULA: Record<Factor, number> = { hook: 28, retention: 20, pacing: 12, emotion: 12, trendjacking: 14, lengthfit: 9, timing: 5 };
 
 // some models wrap JSON in ```json ... ``` fences despite response_format
 function stripFence(s: string): string {
@@ -35,7 +35,7 @@ function normFormula(raw: any): Record<Factor, number> {
 }
 
 function clampScores(raw: any): Record<Factor, number> {
-  const s: Record<Factor, number> = { hook: 0, retention: 0, title: 0, thumbnail: 0, emotion: 0, pacing: 0, timing: 0 };
+  const s: Record<Factor, number> = { hook: 0, retention: 0, pacing: 0, emotion: 0, trendjacking: 0, lengthfit: 0, timing: 0 };
   if (raw && typeof raw === 'object') for (const k of FACTORS) s[k] = Math.max(0, Math.min(100, Math.round(Number(raw[k] ?? 0))));
   return s;
 }
@@ -60,7 +60,7 @@ const PLAN_SCHEMA = `Return ONLY valid JSON, no prose:
   "thumbnailConcept":"<face/object/text concept>",
   "postTime":"<HH:MM 24h>",
   "basedOnPattern":"<a provided pattern id, e.g. 01, or '' if no autopsy>",
-  "scores":{"hook":0-100,"retention":0-100,"title":0-100,"thumbnail":0-100,"emotion":0-100,"pacing":0-100,"timing":0-100}
+  "scores":{"hook":0-100,"retention":0-100,"pacing":0-100,"emotion":0-100,"trendjacking":0-100,"lengthfit":0-100,"timing":0-100}
 }]}
 Rules: exactly 7 rows, one per day MON..SUN. Be terse — single short sentences only. Engineer each idea to score HIGH on the heavily-weighted factors of the formula; "scores" is your honest predicted profile. If pattern ids are provided, EVERY basedOnPattern MUST be one of them.`;
 

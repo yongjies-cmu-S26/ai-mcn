@@ -8,15 +8,15 @@ const FUNCTIONS_BASE =
 /* weighting over those same factors (sums to 100). predictScore is a  */
 /* formula applied to a profile.                                       */
 /* ------------------------------------------------------------------ */
-export const FACTORS = ['hook', 'retention', 'title', 'thumbnail', 'emotion', 'pacing', 'timing'] as const;
+export const FACTORS = ['hook', 'retention', 'pacing', 'emotion', 'trendjacking', 'lengthfit', 'timing'] as const;
 export type Factor = (typeof FACTORS)[number];
 export const FACTOR_LABELS: Record<Factor, string> = {
   hook: 'Hook strength',
   retention: '3s retention',
-  title: 'Title craft',
-  thumbnail: 'Thumbnail pull',
-  emotion: 'Emotion',
   pacing: 'Pacing',
+  emotion: 'Emotion',
+  trendjacking: 'Trend-jacking',
+  lengthfit: 'Length fit',
   timing: 'Post timing',
 };
 export type FactorScores = Record<Factor, number>; // each 0..100 — one video's profile
@@ -24,17 +24,17 @@ export type FactorWeights = Record<Factor, number>; // sums to 100 — a formula
 
 // "What we think is best" — the default formula we ship as the starting point.
 export const DEFAULT_FORMULA: FactorWeights = {
-  hook: 30,
+  hook: 28,
   retention: 20,
-  title: 16,
-  thumbnail: 12,
-  emotion: 10,
-  pacing: 7,
+  pacing: 12,
+  emotion: 12,
+  trendjacking: 14,
+  lengthfit: 9,
   timing: 5,
 };
 
 function zeroScores(): FactorScores {
-  return { hook: 0, retention: 0, title: 0, thumbnail: 0, emotion: 0, pacing: 0, timing: 0 };
+  return { hook: 0, retention: 0, pacing: 0, emotion: 0, trendjacking: 0, lengthfit: 0, timing: 0 };
 }
 
 // Normalize an arbitrary non-negative weight vector so it sums to 100 (rounded, remainder
